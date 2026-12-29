@@ -65,9 +65,8 @@ interface MiCamDao {
     )
 
     @Transaction
-    suspend fun upsertTimelineClipsPreservingUploadState(clips: List<ClipLedgerEntity>) {
+    suspend fun updateClipsTimelineMetadataBatch(clips: List<ClipLedgerEntity>) {
         if (clips.isEmpty()) return
-        insertClipsIgnore(clips)
         for (clip in clips) {
             updateClipTimelineMetadata(
                 cameraId = clip.cameraId,
@@ -81,6 +80,13 @@ interface MiCamDao {
                 opaqueFlags = clip.opaqueFlags
             )
         }
+    }
+
+    @Transaction
+    suspend fun upsertTimelineClipsPreservingUploadState(clips: List<ClipLedgerEntity>) {
+        if (clips.isEmpty()) return
+        insertClipsIgnore(clips)
+        updateClipsTimelineMetadataBatch(clips)
     }
 
     @Query("UPDATE clip_ledger SET localPath = :localPath, sha256 = :sha256, sizeMb = :sizeMb, codecTag = :codecTag, faststartVerified = :faststartVerified WHERE id = :id")

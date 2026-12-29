@@ -3,6 +3,9 @@ set -euo pipefail
 
 REPO_ROOT="$(pwd -P)"
 
+MAX_CHUNK_BYTES="${MAX_CHUNK_BYTES:-175000}"
+MAX_CHUNKS="${MAX_CHUNKS:-16}"
+
 MODE="single"
 TARGET_ARG=""
 if [ "${1:-}" = "--split" ]; then
@@ -157,11 +160,10 @@ TIMESTAMP_UTC="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 # Fail-closed secret & PII scan (never prints matched values)
 SECRET_PATTERN='(bot[0-9]{7,12}:[A-Za-z0-9_-]{25,}|[0-9]{6,15}:[A-Za-z0-9_-]{30,50}|AIza[0-9A-Za-z_-]{30,}|github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Za-z0-9]{20,}|(serviceToken|ssecurity|passToken)=["'\'']?[A-Za-z0-9+/=_-]{8,}|(^|[^A-Za-z0-9_])(userId=[0-9]{6,}|did=[0-9]{8,})|[A-Z0-9]{5,8}-[0-9]{5,8}-[A-Z0-9]{4,6})'
 
-write_and_scan_bundle() {
+write_and_scan_single() {
   local out_path="$1"
   local title="$2"
-  local include_tree="$3"
-  shift 3
+  shift 2
   local -a bundle_files=("$@")
 
   rm -f "${out_path}"
@@ -172,19 +174,15 @@ write_and_scan_bundle() {
     echo "Commit SHA: ${COMMIT_SHA}"
     echo "Ref:        ${BRANCH_REF}"
     echo "Generated:  ${TIMESTAMP_UTC}"
-    if [ "${include_tree}" = "true" ]; then
-      echo "Tree Count: ${#REPO_TREE[@]}"
-    fi
+    echo "Tree Count: ${#REPO_TREE[@]}"
     echo "File Count: ${#bundle_files[@]}"
     echo "================================================================================"
     echo ""
-    if [ "${include_tree}" = "true" ]; then
-      echo "=== TRACKED REPO FILE TREE (NAMES ONLY) ==="
-      for tf in "${REPO_TREE[@]}"; do
-        echo "${tf}"
-      done
-      echo ""
-    fi
+    echo "=== TRACKED REPO FILE TREE (NAMES ONLY) ==="
+    for tf in "${REPO_TREE[@]}"; do
+      echo "${tf}"
+    done
+    echo ""
     echo "=== EMBEDDED FILE INDEX ==="
     for f in "${bundle_files[@]}"; do
       echo "- ${f}"
@@ -210,19 +208,20 @@ write_and_scan_bundle() {
     exit 1
   fi
 
-  local bytes lines
+  local bytes lines kb
   bytes="$(wc -c < "${out_path}" | tr -d ' ')"
   lines="$(wc -l < "${out_path}" | tr -d ' ')"
-  echo "Built ${out_path} (${#bundle_files[@]} files, ${lines} lines, ${bytes} bytes) — secret scan clean."
+  kb="$(awk -v b="${bytes}" 'BEGIN { printf "%.1f", b/1024 }')"
+  echo "Built ${out_path} (${#bundle_files[@]} files, ${lines} lines, ${kb} KB) — secret scan clean."
 }
 
 if [ "${MODE}" = "single" ]; then
   OUT_REAL="$(assert_outside_repo "${TARGET_ARG}")"
-  write_and_scan_bundle "${OUT_REAL}" "CHOWKIDAAR CONTEXT BUNDLE" "true" "${SORTED_FILES[@]}"
+  write_and_scan_single "${OUT_REAL}" "MICAM CONTEXT BUNDLE" "${SORTED_FILES[@]}"
   exit 0
 fi
 
-# Split mode: write 4 compact leak-checked .txt bundles into TARGET_DIR
+# Split mode: whole-file, byte-capped auto-chunking into ctx-part-01.txt .. ctx-part-16.txt
 mkdir -p "${TARGET_ARG}"
 OUT_DIR_REAL="$(cd "${TARGET_ARG}" && pwd -P)"
 case "${OUT_DIR_REAL}" in
@@ -232,48 +231,175 @@ case "${OUT_DIR_REAL}" in
     ;;
 esac
 
-declare -a BUCKET_01=() # protocol, stream, media, rdt, network
-declare -a BUCKET_02=() # MainActivity, QuickPipActivity, ui
-declare -a BUCKET_03=() # MiCamApp, data, ai, background, labs, logging, telegram, updater, feature
-declare -a BUCKET_04=() # config, docs, workflows, manifests, res xml, tests, repo tree
+# Remove any stale ctx-*.txt chunks in the target directory
+rm -f "${OUT_DIR_REAL}"/ctx-*.txt
 
-for f in "${SORTED_FILES[@]}"; do
-  case "${f}" in
-    app/src/main/java/com/example/core/protocol/*|\
-    app/src/main/java/com/example/core/stream/*|\
-    app/src/main/java/com/example/core/media/*|\
-    app/src/main/java/com/example/core/rdt/*|\
-    app/src/main/java/com/example/core/network/*)
-      BUCKET_01+=("${f}")
-      ;;
-    app/src/main/java/com/example/MainActivity.kt|\
-    app/src/main/java/com/example/QuickPipActivity.kt|\
-    app/src/main/java/com/example/ui/*)
-      BUCKET_02+=("${f}")
-      ;;
-    app/src/main/java/com/example/MiCamApp.kt|\
-    app/src/main/java/com/example/core/data/*|\
-    app/src/main/java/com/example/core/ai/*|\
-    app/src/main/java/com/example/core/background/*|\
-    app/src/main/java/com/example/core/labs/*|\
-    app/src/main/java/com/example/core/logging/*|\
-    app/src/main/java/com/example/core/telegram/*|\
-    app/src/main/java/com/example/core/updater/*|\
-    app/src/main/java/com/example/feature/*)
-      BUCKET_03+=("${f}")
-      ;;
-    *)
-      BUCKET_04+=("${f}")
-      ;;
-  esac
+# Write metadata lists to temp files (outside repo) for reliable Python chunk packing
+LIST_DIR="$(mktemp -d "${OUT_DIR_REAL}/.ctx_meta.XXXXXX")"
+trap 'rm -rf "${LIST_DIR}"' EXIT
+printf '%s\n' "${SORTED_FILES[@]}" > "${LIST_DIR}/files.txt"
+printf '%s\n' "${REPO_TREE[@]}" > "${LIST_DIR}/tree.txt"
+
+OUT_DIR_REAL="${OUT_DIR_REAL}" \
+LIST_DIR="${LIST_DIR}" \
+MAX_CHUNK_BYTES="${MAX_CHUNK_BYTES}" \
+MAX_CHUNKS="${MAX_CHUNKS}" \
+COMMIT_SHA="${COMMIT_SHA}" \
+BRANCH_REF="${BRANCH_REF}" \
+TIMESTAMP_UTC="${TIMESTAMP_UTC}" \
+python3 - <<'PY'
+import os, sys
+
+out_dir = os.environ["OUT_DIR_REAL"]
+list_dir = os.environ["LIST_DIR"]
+max_bytes = int(os.environ["MAX_CHUNK_BYTES"])
+max_chunks = int(os.environ["MAX_CHUNKS"])
+commit_sha = os.environ["COMMIT_SHA"]
+branch_ref = os.environ["BRANCH_REF"]
+ts_utc = os.environ["TIMESTAMP_UTC"]
+
+with open(os.path.join(list_dir, "files.txt"), "r", encoding="utf-8") as f:
+    sorted_files = [line.strip() for line in f if line.strip()]
+with open(os.path.join(list_dir, "tree.txt"), "r", encoding="utf-8") as f:
+    repo_tree = [line.strip() for line in f if line.strip()]
+
+def file_block(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        body = f.read()
+    if body and not body.endswith("\n"):
+        body += "\n"
+    header = (
+        "=" * 80 + "\n"
+        f"FILE: {path}\n"
+        + "=" * 80 + "\n"
+    )
+    return (header + body + "\n").encode("utf-8")
+
+blocks = [(p, file_block(p)) for p in sorted_files]
+
+# Reserve header + full repo tree + chunk map inside ctx-part-01.txt
+est_map_bytes = sum(len(f"- {p} -> ctx-part-99.txt\n".encode("utf-8")) for p in sorted_files)
+part1_tree_text = (
+    "=== TRACKED REPO FILE TREE (NAMES ONLY) ===\n"
+    + "\n".join(repo_tree)
+    + "\n\n"
+)
+part1_preamble_bytes = (
+    len(part1_tree_text.encode("utf-8"))
+    + est_map_bytes
+    + 1200  # header + section markers margin
+)
+
+# First pass: pack whole files sequentially respecting max_bytes
+chunks = []  # list of lists of (path, block_bytes)
+current = []
+current_bytes = part1_preamble_bytes if len(chunks) == 0 else 600
+is_first = True
+
+for p, blk in blocks:
+    b_len = len(blk)
+    if b_len > max_bytes:
+        print(f"WARNING: single file exceeds {max_bytes} bytes ({b_len / 1024.0:.1f} KB): {p} (placed alone)", file=sys.stderr)
+        if current:
+            chunks.append(current)
+            current = []
+            is_first = False
+            current_bytes = 600
+        chunks.append([(p, blk)])
+        is_first = False
+        current_bytes = 600
+        continue
+
+    if current and (current_bytes + b_len > max_bytes):
+        chunks.append(current)
+        current = []
+        is_first = False
+        current_bytes = 600
+
+    # If part 1's preamble alone leaves no room for even the first normal file, let part 1 be index+tree
+    if is_first and not current and (part1_preamble_bytes + b_len > max_bytes):
+        chunks.append([])
+        is_first = False
+        current_bytes = 600
+
+    current.append((p, blk))
+    current_bytes += b_len
+
+if current or not chunks:
+    chunks.append(current)
+
+if len(chunks) > max_chunks:
+    print(f"::error::Generated {len(chunks)} chunks which exceeds MAX_CHUNKS={max_chunks}. Increase MAX_CHUNK_BYTES or split workflow slots.", file=sys.stderr)
+    sys.exit(1)
+
+# Build exact chunk map
+chunk_names = [f"ctx-part-{i:02d}.txt" for i in range(1, len(chunks) + 1)]
+map_lines = ["=== CHUNK MAP ==="]
+for cname, citems in zip(chunk_names, chunks):
+    for p, _ in citems:
+        map_lines.append(f"- {p} -> {cname}")
+chunk_map_text = "\n".join(map_lines) + "\n\n"
+
+# Write each chunk
+for idx, (cname, citems) in enumerate(zip(chunk_names, chunks), start=1):
+    out_path = os.path.join(out_dir, cname)
+    with open(out_path, "wb") as out:
+        hdr = (
+            "=" * 80 + "\n"
+            f"MICAM CONTEXT BUNDLE — PART {idx:02d}/{len(chunks):02d} ({cname})\n"
+            f"Commit SHA: {commit_sha}\n"
+            f"Ref:        {branch_ref}\n"
+            f"Generated:  {ts_utc}\n"
+            f"Chunk Cap:  {max_bytes} bytes\n"
+            f"File Count: {len(citems)}\n"
+            + (f"Tree Count: {len(repo_tree)}\n" if idx == 1 else "")
+            + "=" * 80 + "\n\n"
+        )
+        out.write(hdr.encode("utf-8"))
+        if idx == 1:
+            out.write(part1_tree_text.encode("utf-8"))
+            out.write(chunk_map_text.encode("utf-8"))
+        else:
+            idx_block = "=== EMBEDDED FILE INDEX ===\n" + "\n".join(f"- {p}" for p, _ in citems) + "\n\n"
+            out.write(idx_block.encode("utf-8"))
+        for _, blk in citems:
+            out.write(blk)
+
+with open(os.path.join(list_dir, "chunks.txt"), "w", encoding="utf-8") as f:
+    f.write("\n".join(chunk_names) + "\n")
+PY
+
+mapfile -t CHUNK_NAMES < "${LIST_DIR}/chunks.txt"
+
+# Fail-closed secret & PII scan on every generated chunk (delete ALL chunks on any hit)
+for cname in "${CHUNK_NAMES[@]}"; do
+  cpath="${OUT_DIR_REAL}/${cname}"
+  set +e
+  grep -Eq "${SECRET_PATTERN}" "${cpath}"
+  grep_status=$?
+  set -e
+  if [ "${grep_status}" -ne 1 ]; then
+    for del_name in "${CHUNK_NAMES[@]}"; do
+      rm -f "${OUT_DIR_REAL}/${del_name}"
+    done
+    echo "::error::Potential secret or ID found in ${cname} — all chunks deleted and upload aborted" >&2
+    exit 1
+  fi
 done
 
-P1="$(assert_outside_repo "${OUT_DIR_REAL}/ctx-01-protocol-stream.txt")"
-P2="$(assert_outside_repo "${OUT_DIR_REAL}/ctx-02-ui.txt")"
-P3="$(assert_outside_repo "${OUT_DIR_REAL}/ctx-03-data-features.txt")"
-P4="$(assert_outside_repo "${OUT_DIR_REAL}/ctx-04-config-docs-tests.txt")"
+for cname in "${CHUNK_NAMES[@]}"; do
+  cpath="${OUT_DIR_REAL}/${cname}"
+  bytes="$(wc -c < "${cpath}" | tr -d ' ')"
+  lines="$(wc -l < "${cpath}" | tr -d ' ')"
+  kb="$(awk -v b="${bytes}" 'BEGIN { printf "%.1f", b/1024 }')"
+  echo "Built ${cname} (${lines} lines, ${kb} KB) — secret scan clean."
+done
 
-write_and_scan_bundle "${P1}" "CHOWKIDAAR CONTEXT 01 — PROTOCOL, STREAM, MEDIA, RDT, NETWORK" "false" "${BUCKET_01[@]}"
-write_and_scan_bundle "${P2}" "CHOWKIDAAR CONTEXT 02 — ACTIVITIES & UI" "false" "${BUCKET_02[@]}"
-write_and_scan_bundle "${P3}" "CHOWKIDAAR CONTEXT 03 — APP, DATA, CORE SERVICES & FEATURES" "false" "${BUCKET_03[@]}"
-write_and_scan_bundle "${P4}" "CHOWKIDAAR CONTEXT 04 — CONFIG, DOCS, WORKFLOWS, RESOURCES, TESTS & TREE" "true" "${BUCKET_04[@]}"
+CHUNK_CSV="$(IFS=,; echo "${CHUNK_NAMES[*]}")"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+  {
+    echo "files=${CHUNK_CSV}"
+    echo "count=${#CHUNK_NAMES[@]}"
+  } >> "${GITHUB_OUTPUT}"
+fi
+echo "Total split chunks: ${#CHUNK_NAMES[@]} (${CHUNK_CSV})"

@@ -141,4 +141,21 @@ class LogSanitizerTest {
         assertTrue(dirtyAudit.violatedRules.contains("phone_number"))
         assertTrue(dirtyAudit.violatedRules.contains("ssecurity"))
     }
+
+    @Test
+    fun scrubsRawCs2UidHexDumpsAndFlagsAudit() {
+        val fakePayloadBytes = (0x10..0x23).joinToString(" ") { "%02X".format(it) }
+        val raw = "RX PUNCH_PKT [F1 41] len=24B hex=F1 41 00 14 $fakePayloadBytes | " +
+            "RX P2P_RDY_TCP [F1 43] len=24B hex=F1 43 00 14 $fakePayloadBytes"
+
+        val dirtyAudit = LogSanitizer.auditClean(raw)
+        assertFalse(dirtyAudit.isClean)
+        assertTrue(dirtyAudit.violatedRules.contains("cs2_raw_uid_hex"))
+
+        val clean = LogSanitizer.sanitizeOrFailClosed(raw)
+        assertTrue(clean.contains("hex=F1 41 00 14 [UID_HEX_REDACTED]"))
+        assertTrue(clean.contains("hex=F1 43 00 14 [UID_HEX_REDACTED]"))
+        assertFalse(clean.contains("10 11 12"))
+        assertTrue(LogSanitizer.auditClean(clean).isClean)
+    }
 }

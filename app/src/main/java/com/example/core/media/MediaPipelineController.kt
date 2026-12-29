@@ -11,8 +11,6 @@ import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.PowerManager
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.muxer.Mp4Muxer
 import com.example.core.protocol.ConnectionTraceLog
 import com.example.core.protocol.PureKotlinCodecs
 import com.example.core.protocol.TraceTag
@@ -264,9 +262,6 @@ class MediaPipelineController(context: Context) {
             pttPacketRatePps = 0f
         )
     }
-
-    @UnstableApi
-    fun getMuxerClassName(): String = Mp4Muxer::class.java.simpleName
 
     companion object {
         const val GOP_WINDOW_MS = 6500L

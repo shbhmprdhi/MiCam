@@ -335,8 +335,11 @@ class Cs2Connection private constructor(
                     val dstAddr = if (stage == MissWireCodec.MSG_PUNCH_PKT && trial % 2 == 1) bcastAddr else peerAddr
                     val dstPort = if (dstAddr == bcastAddr) CS2_DEFAULT_PORT else peerPort
                     sock.send(DatagramPacket(req, req.size, dstAddr, dstPort))
-                    sock.soTimeout = 750
+                    val trialDeadlineMs = System.currentTimeMillis() + 750L
                     while (true) {
+                        val remainingMs = (trialDeadlineMs - System.currentTimeMillis()).toInt()
+                        if (remainingMs <= 0) break
+                        sock.soTimeout = remainingMs.coerceAtLeast(1)
                         try {
                             sock.receive(rxPkt)
                         } catch (_: SocketTimeoutException) {
@@ -351,9 +354,10 @@ class Cs2Connection private constructor(
                         val frame = d.copyOfRange(o, o + n)
                         if (stage == MissWireCodec.MSG_PUNCH_PKT && (n != 24 || !matchUid(frame))) continue
                         peerPort = rxPkt.port
+                        val uidLabel = expectedP2pId.ifBlank { "any" }
                         ConnectionTraceLog.ok(
                             TraceTag.CS2,
-                            "$cameraName: RX $label [F1 ${"%02X".format(stage)}] from $hostIp:$peerPort len=${n}B hex=${ConnectionTraceLog.hexPrefix(frame, 0, n, 24)}"
+                            "$cameraName: RX $label [F1 ${"%02X".format(stage)}] from $hostIp:$peerPort len=${n}B uid=$uidLabel"
                         )
                         return frame
                     }

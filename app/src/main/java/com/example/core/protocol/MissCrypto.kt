@@ -126,9 +126,15 @@ object MissCrypto {
      */
     fun crypt(src: ByteArray, key: ByteArray, nonce8: ByteArray): ByteArray {
         require(nonce8.size == 8) { "MISS ChaCha20 nonce must be 8 bytes (got ${nonce8.size})" }
-        val iv12 = ByteArray(12)
-        System.arraycopy(nonce8, 0, iv12, 4, 8)
-        return chacha20Transform(key = key, nonce12 = iv12, initialCounter = 0, input = src)
+        return chacha20TransformOffsetNonce(
+            key = key,
+            nonceSrc = nonce8,
+            nonceOffset = 0,
+            initialCounter = 0,
+            input = src,
+            inputOffset = 0,
+            inputLen = src.size
+        )
     }
 
     /**
@@ -137,21 +143,38 @@ object MissCrypto {
     fun seal(plain: ByteArray, key: ByteArray, explicitNonce8: ByteArray? = null): ByteArray {
         val nonce = explicitNonce8?.also { require(it.size == 8) }
             ?: ByteArray(8).also { secureRandom.nextBytes(it) }
-        val cipher = crypt(plain, key, nonce)
-        val out = ByteArray(8 + cipher.size)
+        val out = ByteArray(8 + plain.size)
         System.arraycopy(nonce, 0, out, 0, 8)
-        System.arraycopy(cipher, 0, out, 8, cipher.size)
+        chacha20TransformInto(
+            key = key,
+            nonceWord0 = 0,
+            nonceWord1 = readLeInt(nonce, 0),
+            nonceWord2 = readLeInt(nonce, 4),
+            initialCounter = 0,
+            input = plain,
+            inputOffset = 0,
+            inputLen = plain.size,
+            output = out,
+            outputOffset = 8
+        )
         return out
     }
 
     /**
-     * Exact port of Go `unseal(b, k)`: reads 8-byte prefix nonce and decrypts the remaining bytes.
+     * Exact port of Go `unseal(b, k)`: reads 8-byte prefix nonce and decrypts the remaining bytes
+     * without allocating intermediate nonce/body slice copies.
      */
     fun unseal(sealed: ByteArray, key: ByteArray): ByteArray {
         require(sealed.size >= 8) { "truncated encrypted frame (${sealed.size}B)" }
-        val nonce = sealed.copyOfRange(0, 8)
-        val body = sealed.copyOfRange(8, sealed.size)
-        return crypt(body, key, nonce)
+        return chacha20TransformOffsetNonce(
+            key = key,
+            nonceSrc = sealed,
+            nonceOffset = 0,
+            initialCounter = 0,
+            input = sealed,
+            inputOffset = 8,
+            inputLen = sealed.size - 8
+        )
     }
 
     /**
@@ -162,27 +185,23 @@ object MissCrypto {
         require(nonce12.size == 12) { "RFC 8439 ChaCha20 nonce must be 12 bytes (got ${nonce12.size})" }
 
         val state = IntArray(16)
-        state[0] = SIGMA[0]
-        state[1] = SIGMA[1]
-        state[2] = SIGMA[2]
-        state[3] = SIGMA[3]
-
-        val kBuf = ByteBuffer.wrap(key).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until 8) {
-            state[4 + i] = kBuf.getInt(i * 4)
-        }
-        state[12] = counter
-
-        val nBuf = ByteBuffer.wrap(nonce12).order(ByteOrder.LITTLE_ENDIAN)
-        state[13] = nBuf.getInt(0)
-        state[14] = nBuf.getInt(4)
-        state[15] = nBuf.getInt(8)
-
-        return runChaChaRoundsAndSerialize(state)
+        initChaChaState(
+            state = state,
+            key = key,
+            counter = counter,
+            nonceWord0 = readLeInt(nonce12, 0),
+            nonceWord1 = readLeInt(nonce12, 4),
+            nonceWord2 = readLeInt(nonce12, 8)
+        )
+        val working = IntArray(16)
+        val out = ByteArray(64)
+        generateKeystreamBlock(state, working, out)
+        return out
     }
 
     /**
      * Encrypts or decrypts [input] using RFC 8439 ChaCha20 (32-byte key, 12-byte nonce, 32-bit LE counter).
+     * Reuses a single state/working/keystream buffer across all 64-byte blocks.
      */
     fun chacha20Transform(
         key: ByteArray,
@@ -194,22 +213,109 @@ object MissCrypto {
         require(nonce12.size == 12) { "RFC 8439 ChaCha20 nonce must be 12 bytes (got ${nonce12.size})" }
 
         val out = ByteArray(input.size)
-        var counter = initialCounter
-        var offset = 0
-        while (offset < input.size) {
-            val keystream = chacha20Block(key, counter, nonce12)
-            val blockLen = minOf(64, input.size - offset)
-            for (i in 0 until blockLen) {
-                out[offset + i] = ((input[offset + i].toInt() and 0xFF) xor (keystream[i].toInt() and 0xFF)).toByte()
-            }
-            offset += blockLen
-            counter++
-        }
+        chacha20TransformInto(
+            key = key,
+            nonceWord0 = readLeInt(nonce12, 0),
+            nonceWord1 = readLeInt(nonce12, 4),
+            nonceWord2 = readLeInt(nonce12, 8),
+            initialCounter = initialCounter,
+            input = input,
+            inputOffset = 0,
+            inputLen = input.size,
+            output = out,
+            outputOffset = 0
+        )
         return out
     }
 
-    private fun runChaChaRoundsAndSerialize(initialState: IntArray): ByteArray {
-        val working = initialState.copyOf()
+    private fun chacha20TransformOffsetNonce(
+        key: ByteArray,
+        nonceSrc: ByteArray,
+        nonceOffset: Int,
+        initialCounter: Int,
+        input: ByteArray,
+        inputOffset: Int,
+        inputLen: Int
+    ): ByteArray {
+        require(key.size == 32) { "ChaCha20 key must be 32 bytes (got ${key.size})" }
+        val out = ByteArray(inputLen)
+        chacha20TransformInto(
+            key = key,
+            nonceWord0 = 0,
+            nonceWord1 = readLeInt(nonceSrc, nonceOffset),
+            nonceWord2 = readLeInt(nonceSrc, nonceOffset + 4),
+            initialCounter = initialCounter,
+            input = input,
+            inputOffset = inputOffset,
+            inputLen = inputLen,
+            output = out,
+            outputOffset = 0
+        )
+        return out
+    }
+
+    private fun chacha20TransformInto(
+        key: ByteArray,
+        nonceWord0: Int,
+        nonceWord1: Int,
+        nonceWord2: Int,
+        initialCounter: Int,
+        input: ByteArray,
+        inputOffset: Int,
+        inputLen: Int,
+        output: ByteArray,
+        outputOffset: Int
+    ) {
+        if (inputLen <= 0) return
+        val baseState = IntArray(16)
+        initChaChaState(baseState, key, initialCounter, nonceWord0, nonceWord1, nonceWord2)
+        val working = IntArray(16)
+        val keystream = ByteArray(64)
+
+        var counter = initialCounter
+        var pos = 0
+        while (pos < inputLen) {
+            baseState[12] = counter
+            generateKeystreamBlock(baseState, working, keystream)
+            val blockLen = minOf(64, inputLen - pos)
+            val inBase = inputOffset + pos
+            val outBase = outputOffset + pos
+            for (i in 0 until blockLen) {
+                output[outBase + i] = ((input[inBase + i].toInt() and 0xFF) xor (keystream[i].toInt() and 0xFF)).toByte()
+            }
+            pos += blockLen
+            counter++
+        }
+    }
+
+    private fun initChaChaState(
+        state: IntArray,
+        key: ByteArray,
+        counter: Int,
+        nonceWord0: Int,
+        nonceWord1: Int,
+        nonceWord2: Int
+    ) {
+        state[0] = SIGMA[0]
+        state[1] = SIGMA[1]
+        state[2] = SIGMA[2]
+        state[3] = SIGMA[3]
+        state[4] = readLeInt(key, 0)
+        state[5] = readLeInt(key, 4)
+        state[6] = readLeInt(key, 8)
+        state[7] = readLeInt(key, 12)
+        state[8] = readLeInt(key, 16)
+        state[9] = readLeInt(key, 20)
+        state[10] = readLeInt(key, 24)
+        state[11] = readLeInt(key, 28)
+        state[12] = counter
+        state[13] = nonceWord0
+        state[14] = nonceWord1
+        state[15] = nonceWord2
+    }
+
+    private fun generateKeystreamBlock(initialState: IntArray, working: IntArray, out: ByteArray) {
+        System.arraycopy(initialState, 0, working, 0, 16)
         repeat(10) {
             // Column rounds
             quarterRound(working, 0, 4, 8, 12)
@@ -222,11 +328,22 @@ object MissCrypto {
             quarterRound(working, 2, 7, 8, 13)
             quarterRound(working, 3, 4, 9, 14)
         }
-        val out = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until 16) {
-            out.putInt(working[i] + initialState[i])
+            writeLeInt(out, i * 4, working[i] + initialState[i])
         }
-        return out.array()
+    }
+
+    private fun readLeInt(bytes: ByteArray, offset: Int): Int =
+        (bytes[offset].toInt() and 0xFF) or
+            ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 16) or
+            ((bytes[offset + 3].toInt() and 0xFF) shl 24)
+
+    private fun writeLeInt(bytes: ByteArray, offset: Int, value: Int) {
+        bytes[offset] = (value and 0xFF).toByte()
+        bytes[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+        bytes[offset + 2] = ((value ushr 16) and 0xFF).toByte()
+        bytes[offset + 3] = ((value ushr 24) and 0xFF).toByte()
     }
 
     private fun quarterRound(s: IntArray, a: Int, b: Int, c: Int, d: Int) {

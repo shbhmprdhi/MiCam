@@ -607,9 +607,6 @@ class HevcDecoderLadder(
         if (extractRes.hasIncompatibleSps) {
             droppedFramesCount++
             greenGuardDropCount++
-            if (codec != null) {
-                gateSm.onSurfaceRecreated()
-            }
             return
         }
         bitrateSamples.addLast(now to frame.size)
@@ -740,7 +737,10 @@ class HevcDecoderLadder(
                 greenGuardDropCount++
                 if (!loggedIdrGateDrop && decision == GateDecision.DROP_AWAITING_IDR) {
                     loggedIdrGateDrop = true
-                    ConnectionTraceLog.info(TraceTag.CODEC, "$label: strict IDR gate dropping P/B frames until next IRAP")
+                    ConnectionTraceLog.info(
+                        TraceTag.CODEC,
+                        "$label: strict IDR gate dropping P/B frames until next IRAP (decision=${decision.name} awaitingIdr=${gateSm.awaitingIdr})"
+                    )
                 }
                 publishTelemetryCopy(now)
                 return
@@ -1186,16 +1186,27 @@ class HevcDecoderLadder(
             }
         }
         renderedFrameTimestampsMs.addLast(now)
+        val prev = _state.value
+        val nextW = spsDims?.width ?: currentWidth
+        val nextH = spsDims?.height ?: currentHeight
+        val clearStaleError = firstCleanFrameMs > 0L && (now - streamStartOrSwitchMs) > 10_000L && prev.lastError != null
+        val stateChanged = !prev.isRendering ||
+            prev.awaitingIdr != gateSm.awaitingIdr ||
+            prev.videoWidth != nextW ||
+            prev.videoHeight != nextH ||
+            clearStaleError
+        if (!stateChanged && (now - lastTelemetryEmitMs < TELEMETRY_EMIT_INTERVAL_MS)) {
+            return
+        }
         val slidingFps = HevcGateMath.computeSlidingFps(renderedFrameTimestampsMs, now, windowMs = 1000L)
         val bitrate = HevcGateMath.computeSlidingBitrateKbps(bitrateSamples, now)
-        val clearStaleError = firstCleanFrameMs > 0L && (now - streamStartOrSwitchMs) > 10_000L
         updateState(
-            _state.value.copy(
+            prev.copy(
                 isRendering = true,
                 awaitingIdr = gateSm.awaitingIdr,
                 liveFps = slidingFps,
                 bitrateKbps = bitrate,
-                lastError = if (clearStaleError) null else _state.value.lastError,
+                lastError = if (clearStaleError) null else prev.lastError,
                 droppedFrames = droppedFramesCount,
                 droppedFirstIdrCount = gateSm.droppedFirstIdrCount,
                 idrGatePFrameDrops = greenGuardDropCount,
@@ -1208,8 +1219,8 @@ class HevcDecoderLadder(
                 streamGapCount = gateSm.streamGapCount,
                 lastIdrWaitMs = lastIdrWaitMs,
                 gopDurationSec = lastGopDurationSec,
-                videoWidth = spsDims?.width ?: currentWidth,
-                videoHeight = spsDims?.height ?: currentHeight
+                videoWidth = nextW,
+                videoHeight = nextH
             ),
             throttle = true
         )
@@ -1349,7 +1360,6 @@ class HevcDecoderLadder(
     }
 
     private fun extractAndCacheHeaders(frame: ByteArray): HeaderExtractResult {
-        val nals = splitAnnexBNals(frame)
         var frameVps: ByteArray? = null
         var frameSps: ByteArray? = null
         var framePps: ByteArray? = null
@@ -1358,31 +1368,76 @@ class HevcDecoderLadder(
         val expW = expectedWidth
         val expH = expectedHeight
 
-        for (nal in nals) {
-            if (nal.size < 5) continue
-            val scLen = if (nal[0] == 0.toByte() && nal[1] == 0.toByte() && nal[2] == 0.toByte() && nal[3] == 1.toByte()) 4 else 3
-            val nalType = (nal[scLen].toInt() shr 1) and 0x3F
-            when (nalType) {
-                32 -> frameVps = nal
-                33 -> {
-                    val parsedDims = HevcSpsParser.parseDimensionsFromAnnexBNal(nal)
-                    if (parsedDims != null) frameSpsDims = parsedDims
-                    if (expW != null && expH != null && parsedDims != null &&
-                        (parsedDims.width != expW || parsedDims.height != expH)
-                    ) {
-                        hasIncompatibleSps = true
-                        if (!loggedSpsMismatch) {
-                            loggedSpsMismatch = true
-                            ConnectionTraceLog.info(
-                                TraceTag.CODEC,
-                                "$label: dropping incompatible ${parsedDims.width}x${parsedDims.height} SPS while expecting ${expW}x$expH"
-                            )
+        // Zero-allocation scan across Annex-B start codes; copy only parameter-set NALs (32/33/34).
+        val n = frame.size
+        var i = 0
+        var prevStart = -1
+        var prevScLen = 0
+        while (i + 3 <= n) {
+            val is4 = i + 3 < n && frame[i] == 0.toByte() && frame[i + 1] == 0.toByte() && frame[i + 2] == 0.toByte() && frame[i + 3] == 1.toByte()
+            val is3 = !is4 && frame[i] == 0.toByte() && frame[i + 1] == 0.toByte() && frame[i + 2] == 1.toByte()
+            if (is4 || is3) {
+                if (prevStart >= 0 && i - prevStart >= 5) {
+                    val nalType = (frame[prevStart + prevScLen].toInt() shr 1) and 0x3F
+                    if (nalType == 32 || nalType == 33 || nalType == 34) {
+                        val nal = frame.copyOfRange(prevStart, i)
+                        when (nalType) {
+                            32 -> frameVps = nal
+                            33 -> {
+                                val parsedDims = HevcSpsParser.parseDimensionsFromAnnexBNal(nal)
+                                if (parsedDims != null) frameSpsDims = parsedDims
+                                if (expW != null && expH != null && parsedDims != null &&
+                                    (parsedDims.width != expW || parsedDims.height != expH)
+                                ) {
+                                    hasIncompatibleSps = true
+                                    if (!loggedSpsMismatch) {
+                                        loggedSpsMismatch = true
+                                        ConnectionTraceLog.info(
+                                            TraceTag.CODEC,
+                                            "$label: dropping incompatible ${parsedDims.width}x${parsedDims.height} SPS while expecting ${expW}x$expH"
+                                        )
+                                    }
+                                } else {
+                                    frameSps = nal
+                                }
+                            }
+                            34 -> framePps = nal
                         }
-                    } else {
-                        frameSps = nal
                     }
                 }
-                34 -> framePps = nal
+                prevStart = i
+                prevScLen = if (is4) 4 else 3
+                i += prevScLen
+            } else {
+                i++
+            }
+        }
+        if (prevStart >= 0 && n - prevStart >= 5) {
+            val nalType = (frame[prevStart + prevScLen].toInt() shr 1) and 0x3F
+            if (nalType == 32 || nalType == 33 || nalType == 34) {
+                val nal = frame.copyOfRange(prevStart, n)
+                when (nalType) {
+                    32 -> frameVps = nal
+                    33 -> {
+                        val parsedDims = HevcSpsParser.parseDimensionsFromAnnexBNal(nal)
+                        if (parsedDims != null) frameSpsDims = parsedDims
+                        if (expW != null && expH != null && parsedDims != null &&
+                            (parsedDims.width != expW || parsedDims.height != expH)
+                        ) {
+                            hasIncompatibleSps = true
+                            if (!loggedSpsMismatch) {
+                                loggedSpsMismatch = true
+                                ConnectionTraceLog.info(
+                                    TraceTag.CODEC,
+                                    "$label: dropping incompatible ${parsedDims.width}x${parsedDims.height} SPS while expecting ${expW}x$expH"
+                                )
+                            }
+                        } else {
+                            frameSps = nal
+                        }
+                    }
+                    34 -> framePps = nal
+                }
             }
         }
 

@@ -66,8 +66,10 @@ object StartupPerfTracker {
     @Volatile private var expectedCameras: Int = 2
 
     private val renderedCameraIds = ConcurrentHashMap.newKeySet<String>()
+    private val loggedCleanCameras = ConcurrentHashMap.newKeySet<String>()
     private val camWaterfalls = ConcurrentHashMap<String, CameraWaterfall>()
     private val summaryLogged = AtomicBoolean(false)
+    private val coldBootComplete = AtomicBoolean(false)
     private val phase0StartLogged = AtomicBoolean(false)
 
     private val _waterfallFlow = MutableStateFlow(WaterfallSnapshot())
@@ -95,8 +97,10 @@ object StartupPerfTracker {
         phase1Reason = "pending"
         phase1Ms = -1L
         renderedCameraIds.clear()
+        loggedCleanCameras.clear()
         camWaterfalls.clear()
         summaryLogged.set(false)
+        coldBootComplete.set(false)
         phase0StartLogged.set(true)
         BootGate.resetForColdStart()
         ConnectionTraceLog.info(
@@ -182,6 +186,7 @@ object StartupPerfTracker {
         val at = relMs()
         phase1Reason = reason
         phase1Ms = at
+        coldBootComplete.set(true)
         val audit = BootGate.auditSnapshot()
         ConnectionTraceLog.info(TraceTag.PERF, "[BOOT] phase1_open reason=$reason at=${at}ms")
         if (audit.totalViolations == 0) {
@@ -235,7 +240,7 @@ object StartupPerfTracker {
     }
 
     fun markCameraFirstFrame(cameraId: String, cameraName: String) {
-        if (appStartMs == 0L) return
+        if (appStartMs == 0L || coldBootComplete.get() || BootGate.isOpen) return
         val elapsed = relMs()
         updateCam(cameraName) { w ->
             if (w.renderedMs < 0L) w.copy(renderedMs = elapsed) else w
@@ -244,6 +249,7 @@ object StartupPerfTracker {
             ConnectionTraceLog.ok(TraceTag.PERF, "[BOOT] FirstFrame[$cameraName] (${elapsed}ms)")
             if (renderedCameraIds.size >= expectedCameras && summaryLogged.compareAndSet(false, true)) {
                 dualFirstFrameMs = elapsed
+                coldBootComplete.set(true)
                 val w = camWaterfalls[cameraName]
                 ConnectionTraceLog.ok(
                     TraceTag.PERF,
@@ -259,6 +265,11 @@ object StartupPerfTracker {
 
     fun markCameraCleanFrame(cameraName: String) {
         if (appStartMs == 0L) return
+        if (!loggedCleanCameras.add(cameraName)) return
+        val existing = camWaterfalls[cameraName]
+        if ((coldBootComplete.get() || BootGate.isOpen) && (existing == null || existing.renderedMs < 0L)) {
+            return
+        }
         val updated = updateCam(cameraName) { w ->
             if (w.cleanMs < 0L) w.copy(cleanMs = relMs()) else w
         }

@@ -37,6 +37,10 @@ object LogSanitizer {
     private val USER_ID_KV_REGEX = Regex("(?i)\\b(userId|user_id|cUserId)([\"']?\\s*[=:]\\s*)[\"']?(\\d{5,15})[\"']?")
     private val DID_KV_REGEX = Regex("(?i)\\b(did|device_id)([\"']?\\s*[=:]\\s*)[\"']?(\\d{7,14})[\"']?")
     private val P2P_UID_REGEX = Regex("\\b[A-Z0-9]{5,8}-\\d{5,8}-[A-Z0-9]{4,6}\\b")
+    // Raw CS2 PUNCH_PKT (F1 41) / P2P_RDY_* (F1 42/43) dumps: bytes 4..23 encode the 20-byte P2P UID
+    private val CS2_RAW_HEX_REGEX = Regex(
+        "(?i)\\b(hex\\s*=\\s*F1\\s+4[123](?:\\s+[0-9A-F]{2}){2})(?:\\s+[0-9A-F]{2})+(?:\\s+\\.\\.\\.)?"
+    )
     private val PRIVATE_IP_REGEX = Regex(
         "\\b(?:10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(?:1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3})\\b"
     )
@@ -63,6 +67,7 @@ object LogSanitizer {
         "email_address" to EMAIL_REGEX,
         "phone_number" to Regex("(?<!\\w)\\+\\d[0-9\\s-]{8,14}\\d(?!\\w)"),
         "p2p_uid" to P2P_UID_REGEX,
+        "cs2_raw_uid_hex" to CS2_RAW_HEX_REGEX,
         "private_lan_ip" to PRIVATE_IP_REGEX,
         "xiaomi_did" to Regex("(?i)\\b(?:did|device_id)[\"']?\\s*[=:]\\s*[\"']?\\d{8,14}"),
         "xiaomi_user_id" to Regex("(?i)\\b(?:userId|user_id|cUserId)[\"']?\\s*[=:]\\s*[\"']?\\d{6,15}")
@@ -128,6 +133,7 @@ object LogSanitizer {
             val alias = didAliases.computeIfAbsent(rawDid) { letterAlias("DID", didCounter.getAndIncrement()) }
             "$key$sep$alias"
         }
+        out = CS2_RAW_HEX_REGEX.replace(out) { m -> "${m.groupValues[1]} [UID_HEX_REDACTED]" }
         out = P2P_UID_REGEX.replace(out) { m ->
             val rawUid = m.value
             uidAliases.computeIfAbsent(rawUid) { letterAlias("UID", uidCounter.getAndIncrement()) }

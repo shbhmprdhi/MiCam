@@ -543,8 +543,18 @@ class TelegramVaultManager(
         val partFile = File(dir, "${clip.rdtStartSec}.mp4.part")
         val finalFile = File(dir, "${clip.rdtStartSec}.mp4")
 
-        // If already staged in Room/localPath, stream-copy with 2 KB buffer + SHA-256
+        // If already staged at finalFile (or inside stagingRoot), hash directly in place (zero self-copy)
         val existingLocal = clip.localPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 1024L }
+        if (existingLocal != null) {
+            val stagingCanonical = runCatching { stagingRoot.canonicalPath }.getOrElse { stagingRoot.absolutePath }
+            val existingCanonical = runCatching { existingLocal.canonicalPath }.getOrElse { existingLocal.absolutePath }
+            val finalCanonical = runCatching { finalFile.canonicalPath }.getOrElse { finalFile.absolutePath }
+            if (existingCanonical == finalCanonical || existingCanonical.startsWith("$stagingCanonical${File.separator}")) {
+                val sha256Hex = computeSha256(existingLocal)
+                return@withContext StageOutcome.Ready(Triple(existingLocal, sha256Hex, null))
+            }
+        }
+
         val sha256Hex: String = if (existingLocal != null) {
             copyWithSha256(existingLocal, partFile)
         } else {

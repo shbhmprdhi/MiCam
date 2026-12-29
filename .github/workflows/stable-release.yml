@@ -116,6 +116,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease \
+            -PabiFilter="arm64-v8a" \
             -PversionName="${{ steps.version.outputs.version_name }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}" \
             --no-daemon --stacktrace
@@ -139,8 +140,34 @@ jobs:
             echo "ERROR: No APK found under app/build/outputs/apk/release"
             exit 1
           fi
-          APK_NAME="Chowkidaar-v${VERSION_NAME}.apk"
+          APK_NAME="MiCam-v${VERSION_NAME}.apk"
           cp "$SRC_APK" "$OUT_DIR/$APK_NAME"
+
+          APK_PATH="$OUT_DIR/$APK_NAME" python3 - <<'PY'
+          import os, zipfile
+          from collections import defaultdict
+
+          path = os.environ["APK_PATH"]
+          total_disk = os.path.getsize(path)
+          with zipfile.ZipFile(path) as z:
+              infos = z.infolist()
+              abis = defaultdict(lambda: [0, 0, 0])
+              for i in infos:
+                  if i.filename.startswith("lib/"):
+                      parts = i.filename.split("/")
+                      if len(parts) >= 3:
+                          abis[parts[1]][0] += 1
+                          abis[parts[1]][1] += i.compress_size
+                          abis[parts[1]][2] += i.file_size
+              print(f"=== Release APK Breakdown: {os.path.basename(path)} ===")
+              print(f"Total APK size: {total_disk / (1024 * 1024):.2f} MB ({total_disk:,} bytes)")
+              print("Native libraries by ABI:")
+              for abi, (cnt, comp, raw) in sorted(abis.items()):
+                  print(f"  lib/{abi}/: {cnt} file(s) | compressed {comp / (1024 * 1024):.2f} MB | uncompressed {raw / (1024 * 1024):.2f} MB")
+              print("Top 15 largest APK entries:")
+              for i in sorted(infos, key=lambda x: x.compress_size, reverse=True)[:15]:
+                  print(f"  {i.compress_size / (1024 * 1024):6.2f} MB (raw {i.file_size / (1024 * 1024):6.2f} MB)  {i.filename}")
+          PY
 
           (cd "$OUT_DIR" && sha256sum "$APK_NAME" > SHA256SUMS.txt)
           SHA256=$(awk '{print $1}' "$OUT_DIR/SHA256SUMS.txt")
@@ -174,7 +201,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: Chowkidaar ${{ steps.version.outputs.version_name }}
+          name: MiCam ${{ steps.version.outputs.version_name }}
           prerelease: false
           make_latest: "true"
           body: |
@@ -183,7 +210,7 @@ jobs:
             ---
             SHA-256 checksum included in `SHA256SUMS.txt` and verified automatically by the in-app updater.
           files: |
-            dist-stable/Chowkidaar-v${{ steps.version.outputs.version_name }}.apk
+            dist-stable/MiCam-v${{ steps.version.outputs.version_name }}.apk
             dist-stable/SHA256SUMS.txt
             dist-stable/update-stable.json
             ${{ runner.temp }}/chowkidaar-context.txt

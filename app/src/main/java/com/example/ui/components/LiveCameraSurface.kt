@@ -144,15 +144,36 @@ fun LiveCameraSurface(
         }
     }
 
-    // Decode last real cached JPEG snapshot off the main thread for instant frame-1 visuals
-    val cachedSnapshot by produceState<Bitmap?>(initialValue = null, key1 = snapshotPath) {
-        value = if (snapshotPath.isNullOrBlank()) {
+    // Consider frame visually clean once decoder is rendering and greenPct is confirmed <= 15%
+    // (or before first probe finishes on warm steady-state streams).
+    val cleanFrameReady = decoderState.isRendering &&
+        (decoderState.lastGreenPct < 0f || decoderState.lastGreenPct <= 15f)
+    val liveOverlayFadeAlpha by animateFloatAsState(
+        targetValue = if (cleanFrameReady) 0f else 1f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "live_feed_clean_fade"
+    )
+    val keepSnapshotLoaded = !cleanFrameReady || liveOverlayFadeAlpha > 0.01f
+
+    // Decode last real cached JPEG snapshot off the main thread in RGB_565 (half the RAM),
+    // and release it once the clean live frame fade-out completes.
+    val cachedSnapshot by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = snapshotPath,
+        key2 = keepSnapshotLoaded
+    ) {
+        value = if (!keepSnapshotLoaded || snapshotPath.isNullOrBlank()) {
             null
         } else {
             withContext(Dispatchers.IO) {
                 runCatching {
                     val file = File(snapshotPath)
-                    if (file.exists() && file.length() > 0L) BitmapFactory.decodeFile(file.absolutePath) else null
+                    if (file.exists() && file.length() > 0L) {
+                        val opts = BitmapFactory.Options().apply {
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                        }
+                        BitmapFactory.decodeFile(file.absolutePath, opts)
+                    } else null
                 }.getOrNull()
             }
         }
@@ -246,16 +267,6 @@ fun LiveCameraSurface(
                 onRegisterTextureView?.invoke(tv)
                 applyTextureAspectTransform(tv, videoW, videoH, scaleMode)
             }
-        )
-
-        // Consider frame visually clean once decoder is rendering and greenPct is confirmed <= 15%
-        // (or before first probe finishes on warm steady-state streams).
-        val cleanFrameReady = decoderState.isRendering &&
-            (decoderState.lastGreenPct < 0f || decoderState.lastGreenPct <= 15f)
-        val liveOverlayFadeAlpha by animateFloatAsState(
-            targetValue = if (cleanFrameReady) 0f else 1f,
-            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
-            label = "live_feed_clean_fade"
         )
 
         // Hold last real cached snapshot (or subtle dark scrim) until clean frame confirmed

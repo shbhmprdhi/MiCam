@@ -24,8 +24,8 @@ val resolvedVersionCode: Int =
   (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
 val resolvedVersionName: String =
   (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.0.0"
-val resolvedAbiFilter: String? =
-  (project.findProperty("abiFilter") as String?)?.takeIf { it.isNotBlank() }
+val resolvedAbiFilter: String =
+  (project.findProperty("abiFilter") as String?)?.takeIf { it.isNotBlank() } ?: "arm64-v8a"
 
 android {
   namespace = "com.example"
@@ -38,11 +38,9 @@ android {
     versionCode = resolvedVersionCode
     versionName = resolvedVersionName
 
-    if (resolvedAbiFilter != null) {
-      ndk {
-        abiFilters.clear()
-        abiFilters.addAll(resolvedAbiFilter.split(",").map { it.trim() }.filter { it.isNotEmpty() })
-      }
+    ndk {
+      abiFilters.clear()
+      abiFilters.addAll(resolvedAbiFilter.split(",").map { it.trim() }.filter { it.isNotEmpty() })
     }
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -118,7 +116,7 @@ android {
 
   buildTypes {
     release {
-      isCrunchPngs = false
+      isCrunchPngs = true
       isDebuggable = false
       isMinifyEnabled = true
       isShrinkResources = true
@@ -152,6 +150,9 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  androidResources {
+    localeFilters += listOf("en")
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -209,14 +210,14 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
-  implementation(libs.logging.interceptor)
+  // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.tink.android)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
-  implementation(libs.androidx.media3.transformer)
-  implementation(libs.androidx.media3.muxer)
+  // implementation(libs.androidx.media3.transformer)
+  // implementation(libs.androidx.media3.muxer)
   implementation(libs.mediapipe.tasks.vision)
   implementation(libs.androidx.work.runtime.ktx)
   // implementation(libs.play.services.location)

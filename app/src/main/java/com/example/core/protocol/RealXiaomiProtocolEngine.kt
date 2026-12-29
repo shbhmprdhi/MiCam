@@ -31,14 +31,10 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import javax.crypto.Cipher
-import javax.crypto.spec.IvParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 /**
  * Pure Kotlin real protocol engine for India-market Xiaomi MJSXJ18CM
@@ -70,6 +66,9 @@ class RealXiaomiProtocolEngine(
     private val handoffJobs = ConcurrentHashMap<String, Job>()
     private val ticketAutoRefreshed = ConcurrentHashMap<String, Boolean>()
     private val reconnectAttempts = ConcurrentHashMap<String, Int>()
+    private val autoReconnectJobs = ConcurrentHashMap<String, Job>()
+    private val autoReconnectStep = ConcurrentHashMap<String, Int>()
+    @Volatile private var autoReconnectSuppressed: Boolean = false
     private val cloudRefreshMutex = Mutex()
     private val rateLimiter = CameraRateLimiter()
     private val rollbackGuard = TemporaryWriteRollbackGuard()
@@ -751,6 +750,10 @@ class RealXiaomiProtocolEngine(
     }
 
     fun clearSession() {
+        autoReconnectSuppressed = true
+        autoReconnectJobs.values.forEach { it.cancel() }
+        autoReconnectJobs.clear()
+        autoReconnectStep.clear()
         stopBurglarAlarm()
         stopPttSpeaker()
         connectJobs.values.forEach { it.cancel() }
@@ -771,6 +774,7 @@ class RealXiaomiProtocolEngine(
     }
 
     override suspend fun start() {
+        autoReconnectSuppressed = false
         val current = _cameraStates.value
         for (cam in current) {
             if (storedCredsMap.containsKey(cam.id)) {
@@ -780,6 +784,10 @@ class RealXiaomiProtocolEngine(
     }
 
     override suspend fun stop() {
+        autoReconnectSuppressed = true
+        autoReconnectJobs.values.forEach { it.cancel() }
+        autoReconnectJobs.clear()
+        autoReconnectStep.clear()
         stopBurglarAlarm()
         stopPttSpeaker()
         connectJobs.values.forEach { it.cancel() }
@@ -882,6 +890,7 @@ class RealXiaomiProtocolEngine(
      * Resumes live video streaming when returning to `Home`, `CameraControl`, or `QuickView2K`.
      */
     suspend fun resumeFeedsForFeedScreen() {
+        autoReconnectSuppressed = false
         val current = _cameraStates.value
         var resumedCount = 0
         var reconnectingCount = 0
@@ -908,6 +917,7 @@ class RealXiaomiProtocolEngine(
         forceRefreshVendor: Boolean = false,
         autoStartVideo: Boolean = true
     ) {
+        autoReconnectJobs.remove(cameraId)?.cancel()
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var cam = _cameraStates.value.firstOrNull { it.id == cameraId } ?: return@launch
             val initialCreds = storedCredsMap[cameraId]
@@ -1088,6 +1098,8 @@ class RealXiaomiProtocolEngine(
                 onStatsUpdate = { stats ->
                     if (stats.connectionState == ConnectionState.LIVE) {
                         ticketAutoRefreshed.remove(cameraId)
+                        autoReconnectStep.remove(cameraId)
+                        autoReconnectJobs.remove(cameraId)?.cancel()
                     }
                     val nowMs = System.currentTimeMillis()
                     val prevState = lastConnState[cameraId]
@@ -1140,6 +1152,9 @@ class RealXiaomiProtocolEngine(
                         )
                         launchCameraConnection(cameraId, forceRefreshVendor = true)
                     }
+                },
+                onSocketClosed = { reason ->
+                    scheduleAutoReconnect(cameraId, displayName, reason)
                 },
                 onPtzTick = { angle, elevation, _ ->
                     if (angle != null || elevation != null) {
@@ -1281,6 +1296,15 @@ class RealXiaomiProtocolEngine(
             getDecoderLadder(cameraId).prepareForQualitySwitch(quality.width, quality.height, quality.label)
         }
         val currentClient = clients[cameraId]
+        val dialInFlight = connectJobs[cameraId]?.isActive == true || currentClient?.isConnecting() == true
+        if (dialInFlight) {
+            currentClient?.setPendingQuality(quality)
+            ConnectionTraceLog.info(
+                TraceTag.MISS,
+                "$camName: handshake in flight — queued quality=${quality.label} without redialing"
+            )
+            return
+        }
         if (currentClient == null || !currentClient.isAuthenticated()) {
             // Reconnect locally and send video_start for the requested quality
             launchCameraConnection(cameraId, forceRefreshVendor = false, autoStartVideo = true)
@@ -1289,6 +1313,37 @@ class RealXiaomiProtocolEngine(
         // Immediate 0ms 0x102 video_start (always send on explicit 2K entry or quality change)
         currentClient.requestQuality(quality, force = qualityChanged || quality == StreamQuality.UHD_2K)
     }
+
+    private fun scheduleAutoReconnect(cameraId: String, displayName: String, reason: String) {
+        if (autoReconnectSuppressed || !storedCredsMap.containsKey(cameraId)) return
+        if (autoReconnectJobs[cameraId]?.isActive == true) return
+        if (connectJobs[cameraId]?.isActive == true || clients[cameraId]?.isConnecting() == true) return
+        val step = autoReconnectStep.getAndIncrement(cameraId)
+        val delayMs = AUTO_RECONNECT_DELAYS_MS[step.coerceAtMost(AUTO_RECONNECT_DELAYS_MS.lastIndex)]
+        ConnectionTraceLog.info(
+            TraceTag.CS2,
+            "$displayName: scheduling auto-reconnect in ${delayMs}ms (attempt=${step + 1}, reason=$reason)"
+        )
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                delay(delayMs)
+                if (autoReconnectSuppressed || !storedCredsMap.containsKey(cameraId)) return@launch
+                if (clients[cameraId]?.isAuthenticated() == true || clients[cameraId]?.isConnecting() == true) return@launch
+                ConnectionTraceLog.info(TraceTag.CS2, "$displayName: executing auto-reconnect (attempt=${step + 1})")
+                launchCameraConnection(cameraId, forceRefreshVendor = false, autoStartVideo = true)
+            } finally {
+                val self = kotlinx.coroutines.currentCoroutineContext()[Job]
+                if (self != null) {
+                    autoReconnectJobs.remove(cameraId, self)
+                }
+            }
+        }
+        autoReconnectJobs[cameraId] = job
+        job.start()
+    }
+
+    private fun ConcurrentHashMap<String, Int>.getAndIncrement(key: String): Int =
+        compute(key) { _, prev -> (prev ?: 0) + 1 }?.minus(1) ?: 0
 
     override suspend fun sendPtzCommand(cameraId: String, panDelta: Int, tiltDelta: Int) {
         clients[cameraId]?.sendPtz(panDelta, tiltDelta)
@@ -1441,6 +1496,9 @@ class RealXiaomiProtocolEngine(
     }
 
     override suspend fun reconnectCamera(cameraId: String) {
+        autoReconnectSuppressed = false
+        autoReconnectStep.remove(cameraId)
+        autoReconnectJobs.remove(cameraId)?.cancel()
         ticketAutoRefreshed.remove(cameraId)
         val attempt = (reconnectAttempts[cameraId] ?: 0) + 1
         reconnectAttempts[cameraId] = attempt
@@ -1808,29 +1866,6 @@ class RealXiaomiProtocolEngine(
         }
     }
 
-    @Suppress("unused")
-    private fun encryptMiioPayload(token: ByteArray, jsonPayload: ByteArray): ByteArray {
-        val key = md5Bytes(token)
-        val iv = md5Bytes(key + token)
-        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-        val encrypted = cipher.doFinal(jsonPayload)
-        val header = ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN)
-        header.putShort(0x2131.toShort())
-        header.putShort((32 + encrypted.size).toShort())
-        header.putInt(0)
-        header.putInt(0)
-        header.putInt((System.currentTimeMillis() / 1000L).toInt())
-        header.put(ByteArray(16))
-        val packet = header.array() + encrypted
-        val md5 = md5Bytes(packet.copyOfRange(0, 16) + token + encrypted)
-        System.arraycopy(md5, 0, packet, 16, 16)
-        return packet
-    }
-
-    private fun md5Bytes(input: ByteArray): ByteArray =
-        MessageDigest.getInstance("MD5").digest(input)
-
     private fun formatTimeNow(): String =
         SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
 
@@ -1869,5 +1904,6 @@ class RealXiaomiProtocolEngine(
                 )
             )
         }
+        private val AUTO_RECONNECT_DELAYS_MS = longArrayOf(2_000L, 5_000L, 10_000L, 20_000L)
     }
 }

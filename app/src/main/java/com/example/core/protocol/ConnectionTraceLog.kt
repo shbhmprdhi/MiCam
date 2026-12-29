@@ -3,6 +3,7 @@ package com.example.core.protocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +12,6 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 
 enum class TraceTag(val label: String) {
     PERF("PERF"),
@@ -67,7 +67,7 @@ object ConnectionTraceLog {
     private val buffer = ArrayDeque<TraceEntry>(MAX_ENTRIES)
     private var nextSeq = 1L
 
-    private val dirty = AtomicBoolean(false)
+    private val flushSignal = Channel<Unit>(Channel.CONFLATED)
     private val flusherScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val _entries = MutableStateFlow<List<TraceEntry>>(emptyList())
@@ -79,12 +79,10 @@ object ConnectionTraceLog {
 
     init {
         flusherScope.launch {
-            while (true) {
+            for (@Suppress("UNUSED_VARIABLE") signal in flushSignal) {
                 delay(FLUSH_INTERVAL_MS)
-                if (dirty.getAndSet(false)) {
-                    val snapshot = synchronized(lock) { buffer.toList() }
-                    _entries.value = snapshot
-                }
+                val snapshot = synchronized(lock) { buffer.toList() }
+                _entries.value = snapshot
             }
         }
     }
@@ -94,12 +92,40 @@ object ConnectionTraceLog {
     fun warn(tag: TraceTag, message: String) = append(tag, TraceLevel.WARN, message)
     fun error(tag: TraceTag, message: String, throwable: Throwable? = null) {
         val full = if (throwable != null) {
-            "$message | ${throwable.javaClass.simpleName}: ${throwable.message ?: "no message"}"
+            val sanitizedDetail = com.example.core.logging.LogSanitizer.sanitize(formatThrowableChain(throwable))
+            "$message | $sanitizedDetail"
         } else {
             message
         }
         append(tag, TraceLevel.ERROR, full)
     }
+
+    private fun formatThrowableChain(root: Throwable): String {
+        val parts = mutableListOf<String>()
+        val visited = mutableSetOf<Throwable>()
+        var current: Throwable? = root
+        var deepest: Throwable = root
+        var depth = 0
+        while (current != null && depth <= 3 && visited.add(current)) {
+            val label = if (depth == 0) "" else "caused by "
+            val msg = current.message?.takeIf { it.isNotBlank() } ?: "no message"
+            parts += "$label${current.javaClass.simpleName}: $msg"
+            deepest = current
+            current = current.cause
+            depth++
+        }
+        val frame = findRelevantStackFrame(deepest) ?: findRelevantStackFrame(root)
+        return if (frame != null) {
+            "${parts.joinToString(" | ")} @ $frame"
+        } else {
+            parts.joinToString(" | ")
+        }
+    }
+
+    private fun findRelevantStackFrame(t: Throwable): String? =
+        t.stackTrace.firstOrNull {
+            it.className.startsWith("com.example.") || it.className.startsWith("com.google.mediapipe.")
+        }?.let { "${it.className.substringAfterLast('.')}.${it.methodName}(${it.fileName ?: "?"}:${it.lineNumber})" }
 
     fun userAction(cameraName: String, intent: String) =
         append(TraceTag.USER, TraceLevel.INFO, "$cameraName: $intent")
@@ -132,7 +158,7 @@ object ConnectionTraceLog {
                 )
             )
         }
-        dirty.set(true)
+        flushSignal.trySend(Unit)
     }
 
     /**
@@ -144,7 +170,7 @@ object ConnectionTraceLog {
         synchronized(lock) {
             buffer.clear()
         }
-        dirty.set(false)
+        flushSignal.tryReceive()
         _entries.value = emptyList()
     }
 

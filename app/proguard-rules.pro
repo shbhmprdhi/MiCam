@@ -1,7 +1,7 @@
 # MiCam ProGuard / R8 keep rules for MISS, CS2, Tink, Room, OkHttp, MediaPipe, Serialization, and Widgets
 
-# kotlinx.serialization
--keepattributes *Annotation*, InnerClasses
+# kotlinx.serialization (targeted — replaces blanket core.** keeps)
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -9,6 +9,7 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep @kotlinx.serialization.Serializable class com.example.** { *; }
 -keep,includedescriptorclasses class com.example.**$$serializer { *; }
 -keepclassmembers class com.example.** {
     *** Companion;
@@ -17,26 +18,19 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Core protocol / stream / RDT / Telegram models
--keep class com.example.core.protocol.** { *; }
--keep class com.example.core.stream.** { *; }
--keep class com.example.core.rdt.** { *; }
--keep class com.example.core.telegram.** { *; }
--keep class com.example.core.updater.** { *; }
--keep class com.example.core.logging.** { *; }
--keep class com.example.core.data.datastore.** { *; }
-
-# Widgets, QuickPipActivity & WidgetLiveFeedService
+# Android entry points, widgets, foreground services & job services
 -keep class com.example.QuickPipActivity { *; }
 -keep class com.example.feature.widgets.** { *; }
+-keep class com.example.core.telegram.TelegramUploadJobService { *; }
+-keep class com.example.feature.surveillance.SurveillanceForegroundService { *; }
+-keep class com.example.ui.StopConfirmDialogActivity { *; }
 
-# Tink cryptography & Android Keystore
+# Tink cryptography & Android Keystore (keep public/internal reflective registry classes)
 -keep class com.google.crypto.tink.** { *; }
 -dontwarn com.google.crypto.tink.**
--keep class com.google.crypto.tink.proto.** { *; }
 
 # Room entities, DAOs & migrations
--keep class * extends androidx.room.RoomDatabase
+-keep class * extends androidx.room.RoomDatabase { *; }
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao interface * { *; }
 -dontwarn androidx.room.paging.**
@@ -46,9 +40,12 @@
 -dontwarn okio.**
 -keepnames class okhttp3.internal.publicsuffix.PublicSuffixDatabase
 
-# MediaPipe Tasks Vision JNI
+# MediaPipe Tasks Vision JNI & Protobuf runtime reflection
 -keep class com.google.mediapipe.** { *; }
--keep class com.google.protobuf.** { *; }
+-keep class com.google.protobuf.GeneratedMessageLite** { *; }
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}
 -dontwarn com.google.mediapipe.**
 -dontwarn com.google.protobuf.**
 

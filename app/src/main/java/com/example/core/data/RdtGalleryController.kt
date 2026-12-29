@@ -73,42 +73,69 @@ class RdtGalleryController(
             else -> prefs.topicGeneralId
         }
 
-        val entities = records.map { rec ->
+        val newRows = ArrayList<ClipLedgerEntity>()
+        val changedRows = ArrayList<ClipLedgerEntity>()
+        for (rec in records) {
             val existing = existingByKey[rec.startSec]
             val dateKey = RdtProtocol.formatIstDate(rec.startSec)
             val hour = RdtProtocol.formatIstHour(rec.startSec)
             val startLabel = RdtProtocol.formatIstHourMinute(rec.startSec)
             val endLabel = RdtProtocol.formatIstHourMinute(rec.startSec + 60L)
-            val localFile = existing?.localPath?.let { File(it) }
-            val validLocalPath = if (localFile != null && localFile.exists()) existing.localPath else null
-            val defaultId = "${cameraId}_${rec.startSec}"
-            ClipLedgerEntity(
-                id = existing?.id ?: defaultId,
-                cameraId = cameraId,
-                cameraName = camName,
-                eventType = existing?.eventType ?: "Continuous",
-                startedAtMs = rec.startSec * 1000L,
-                durationSec = existing?.durationSec ?: 60,
-                sizeMb = existing?.sizeMb ?: 0f,
-                timeLabel = "$startLabel–$endLabel",
-                faststartVerified = existing?.faststartVerified ?: false,
-                uploadStatus = existing?.uploadStatus ?: "SD_ONLY",
-                telegramMessageId = existing?.telegramMessageId,
-                cameraDid = camDid.ifBlank { existing?.cameraDid.orEmpty() },
-                rdtStartSec = rec.startSec,
-                dateKey = dateKey,
-                hourOfDay = hour,
-                opaqueFlags = rec.opaque,
-                localPath = validLocalPath,
-                sha256 = if (validLocalPath != null) existing?.sha256 else null,
-                codecTag = existing?.codecTag,
-                telegramChatId = existing?.telegramChatId ?: prefs.telegramChatId.takeIf { it.isNotBlank() && it != "-100" },
-                telegramThreadId = existing?.telegramThreadId ?: topicThreadId
-            )
+            val timeLabel = "$startLabel–$endLabel"
+            val startedAtMs = rec.startSec * 1000L
+            val resolvedDid = camDid.ifBlank { existing?.cameraDid.orEmpty() }
+            if (existing == null) {
+                newRows.add(
+                    ClipLedgerEntity(
+                        id = "${cameraId}_${rec.startSec}",
+                        cameraId = cameraId,
+                        cameraName = camName,
+                        eventType = "Continuous",
+                        startedAtMs = startedAtMs,
+                        durationSec = 60,
+                        sizeMb = 0f,
+                        timeLabel = timeLabel,
+                        faststartVerified = false,
+                        uploadStatus = "SD_ONLY",
+                        telegramMessageId = null,
+                        cameraDid = resolvedDid,
+                        rdtStartSec = rec.startSec,
+                        dateKey = dateKey,
+                        hourOfDay = hour,
+                        opaqueFlags = rec.opaque,
+                        localPath = null,
+                        sha256 = null,
+                        codecTag = null,
+                        telegramChatId = prefs.telegramChatId.takeIf { it.isNotBlank() && it != "-100" },
+                        telegramThreadId = topicThreadId
+                    )
+                )
+            } else if (
+                existing.cameraName != camName ||
+                existing.startedAtMs != startedAtMs ||
+                existing.timeLabel != timeLabel ||
+                existing.cameraDid != resolvedDid ||
+                existing.dateKey != dateKey ||
+                existing.hourOfDay != hour ||
+                existing.opaqueFlags != rec.opaque
+            ) {
+                changedRows.add(
+                    existing.copy(
+                        cameraName = camName,
+                        startedAtMs = startedAtMs,
+                        timeLabel = timeLabel,
+                        cameraDid = resolvedDid,
+                        dateKey = dateKey,
+                        hourOfDay = hour,
+                        opaqueFlags = rec.opaque
+                    )
+                )
+            }
         }
 
-        // Batch upsert so Room stays responsive and preserves upload/local state across re-syncs
-        entities.chunked(250).forEach { chunk -> dao.upsertTimelineClipsPreservingUploadState(chunk) }
+        // Batch-insert only new clips and update only clips whose metadata changed (preserves upload/local state).
+        newRows.chunked(250).forEach { chunk -> dao.insertClipsIgnore(chunk) }
+        changedRows.chunked(250).forEach { chunk -> dao.updateClipsTimelineMetadataBatch(chunk) }
 
         // Detect power-cut / MISSING spans (>90s)
         val detectedGaps = RdtProtocol.detectMissingGaps(records)
@@ -129,7 +156,7 @@ class RdtGalleryController(
             gapEntities.chunked(200).forEach { chunk -> dao.upsertGaps(chunk) }
         }
         refreshStagingUsage()
-        Result.success(entities.size)
+        Result.success(records.size)
     }
 
     suspend fun loadThumbnailIfNeeded(clip: ClipLedgerEntity): File? = withContext(Dispatchers.IO) {

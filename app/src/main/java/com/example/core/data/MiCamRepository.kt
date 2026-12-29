@@ -323,13 +323,26 @@ class MiCamRepository(
         }
     }
 
+    private fun shouldPersistBootTickets(
+        onboardingCompleted: Boolean,
+        cameras: List<StoredCameraCredentials>
+    ): Boolean {
+        val store = bootTicketsStore ?: return false
+        val cached = store.loadOrNull() ?: return true
+        if (cached.onboardingCompleted != onboardingCompleted) return true
+        if (cached.cameras.size != cameras.size) return true
+        return cached.cameras != cameras
+    }
+
     /**
      * Restores account session metadata after BootGate opens Phase 1 (keeps cloud auth strictly off cold boot).
      */
     suspend fun syncSessionAfterPhase1(prefs: MiCamPreferences) {
         withContext(Dispatchers.IO) {
             fastBootCache.writeFromPreferences(prefs)
-            if (prefs.onboardingCompleted && prefs.storedCameras.isNotEmpty()) {
+            if (prefs.onboardingCompleted && prefs.storedCameras.isNotEmpty() &&
+                shouldPersistBootTickets(true, prefs.storedCameras)
+            ) {
                 bootTicketsStore?.saveAtomic(true, prefs.storedCameras)
             }
             val restoredSession = if (prefs.xiaomiUserId.isNotBlank() && prefs.xiaomiAuthToken.isNotBlank()) {
@@ -379,7 +392,9 @@ class MiCamRepository(
 
         withContext(Dispatchers.IO) {
             fastBootCache.writeFromPreferences(prefs)
-            if (prefs.onboardingCompleted && prefs.storedCameras.isNotEmpty()) {
+            if (prefs.onboardingCompleted && prefs.storedCameras.isNotEmpty() &&
+                shouldPersistBootTickets(true, prefs.storedCameras)
+            ) {
                 bootTicketsStore?.saveAtomic(true, prefs.storedCameras)
             }
             val restoredSession = if (prefs.xiaomiUserId.isNotBlank() && prefs.xiaomiAuthToken.isNotBlank()) {

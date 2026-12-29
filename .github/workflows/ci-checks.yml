@@ -124,42 +124,167 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build and verify 4 split context bundles in RUNNER_TEMP
+      - name: Build and verify byte-capped context bundles in RUNNER_TEMP
+        id: bundle
         shell: bash
         run: bash .github/scripts/build_context_bundle.sh --split "${RUNNER_TEMP}"
 
-      - name: Upload ctx-01-protocol-stream.txt artifact
+      - name: Upload ctx-part-01.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-01.txt')
         uses: actions/upload-artifact@v7
         with:
-          name: ctx-01-protocol-stream.txt
-          path: ${{ runner.temp }}/ctx-01-protocol-stream.txt
+          name: ctx-part-01.txt
+          path: ${{ runner.temp }}/ctx-part-01.txt
           archive: false
           retention-days: 7
           if-no-files-found: error
 
-      - name: Upload ctx-02-ui.txt artifact
+      - name: Upload ctx-part-02.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-02.txt')
         uses: actions/upload-artifact@v7
         with:
-          name: ctx-02-ui.txt
-          path: ${{ runner.temp }}/ctx-02-ui.txt
+          name: ctx-part-02.txt
+          path: ${{ runner.temp }}/ctx-part-02.txt
           archive: false
           retention-days: 7
           if-no-files-found: error
 
-      - name: Upload ctx-03-data-features.txt artifact
+      - name: Upload ctx-part-03.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-03.txt')
         uses: actions/upload-artifact@v7
         with:
-          name: ctx-03-data-features.txt
-          path: ${{ runner.temp }}/ctx-03-data-features.txt
+          name: ctx-part-03.txt
+          path: ${{ runner.temp }}/ctx-part-03.txt
           archive: false
           retention-days: 7
           if-no-files-found: error
 
-      - name: Upload ctx-04-config-docs-tests.txt artifact
+      - name: Upload ctx-part-04.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-04.txt')
         uses: actions/upload-artifact@v7
         with:
-          name: ctx-04-config-docs-tests.txt
-          path: ${{ runner.temp }}/ctx-04-config-docs-tests.txt
+          name: ctx-part-04.txt
+          path: ${{ runner.temp }}/ctx-part-04.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-05.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-05.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-05.txt
+          path: ${{ runner.temp }}/ctx-part-05.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-06.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-06.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-06.txt
+          path: ${{ runner.temp }}/ctx-part-06.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-07.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-07.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-07.txt
+          path: ${{ runner.temp }}/ctx-part-07.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-08.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-08.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-08.txt
+          path: ${{ runner.temp }}/ctx-part-08.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-09.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-09.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-09.txt
+          path: ${{ runner.temp }}/ctx-part-09.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-10.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-10.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-10.txt
+          path: ${{ runner.temp }}/ctx-part-10.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-11.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-11.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-11.txt
+          path: ${{ runner.temp }}/ctx-part-11.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-12.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-12.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-12.txt
+          path: ${{ runner.temp }}/ctx-part-12.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-13.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-13.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-13.txt
+          path: ${{ runner.temp }}/ctx-part-13.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-14.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-14.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-14.txt
+          path: ${{ runner.temp }}/ctx-part-14.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-15.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-15.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-15.txt
+          path: ${{ runner.temp }}/ctx-part-15.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-part-16.txt artifact
+        if: contains(steps.bundle.outputs.files, 'ctx-part-16.txt')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-part-16.txt
+          path: ${{ runner.temp }}/ctx-part-16.txt
           archive: false
           retention-days: 7
           if-no-files-found: error

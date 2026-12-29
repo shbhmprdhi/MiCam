@@ -66,6 +66,7 @@ class Cs2MissClient(
     private val onStreamGap: (reason: String) -> Unit = {},
     private val onAuthRejected: () -> Unit = {},
     private val onCloseWithoutDrw: () -> Unit = {},
+    private val onSocketClosed: (reason: String) -> Unit = {},
     private val onPtzTick: (angle: Int?, elevation: Int?, ret: Int?) -> Unit = { _, _, _ -> }
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -259,6 +260,13 @@ class Cs2MissClient(
 
     fun isAuthenticated(): Boolean = authVerified.get() && running.get() && conn != null
 
+    fun isConnecting(): Boolean = running.get() && !authVerified.get() && sessionJob?.isActive == true
+
+    fun setPendingQuality(quality: StreamQuality) {
+        currentQuality = quality
+        autoStartVideoOnConnect = true
+    }
+
     /**
      * Atomically transitions a dead/closed CS2 socket (e.g. `CS2 CLOSE (0xF0)`, `EOFException`, `Broken pipe`)
      * to disconnected state so feeds/PTT/Alarm trigger a clean local reconnect instead of writing to a closed socket.
@@ -297,6 +305,7 @@ class Cs2MissClient(
                 "$cameraName: socket closed ($reason) — marked offline for auto-reconnect"
             )
             emitStats(myGen, ConnectionState.OFFLINE, "Camera disconnected — reconnecting…", cause?.message ?: reason)
+            onSocketClosed(reason)
         }
     }
 
@@ -1138,6 +1147,17 @@ class Cs2MissClient(
                             }
                         }
                     }
+                    delay(5500L)
+                    if (!isGenerationActive(myGen)) return@launch
+                    val isGroundFloor = cameraId.equals("groundfloor", ignoreCase = true) ||
+                        cameraName.equals("Ground Floor", ignoreCase = true)
+                    if (isGroundFloor && autoStartVideoOnConnect && authVerified.get() && videoPackets.get() == 0L) {
+                        ConnectionTraceLog.warn(
+                            TraceTag.MISS,
+                            "$cameraName: still 0 HEVC packets 8s after 0x102 retry — triggering clean socket reconnect"
+                        )
+                        handleSocketClosed("no HEVC video 8s after 0x102", null, myGen)
+                    }
                 }
                 val cancelImmediately = lifecycleLock.withLock {
                     if (!isGenerationActive(myGen)) {
@@ -1401,10 +1421,25 @@ class Cs2MissClient(
         // Reset timestamp discontinuity tracker on quality switch so expected PTS reset never trips IDR gate
         resetVideoTsFlag = true
         val body = String(MissWireCodec.buildVideoStartJson(quality.subtype), Charsets.UTF_8)
-        sendCommand(MissCommands.CMD_VIDEO_START, body, expectedOp = 0)
-        videoStartSentForQuality = quality
-        com.example.core.data.StartupPerfTracker.markCameraTx102(cameraName)
+        val txStartMs = System.currentTimeMillis()
         ConnectionTraceLog.info(TraceTag.MISS, "$cameraName: TX 0x1001->0x102 video_start $body")
+        try {
+            sendCommand(MissCommands.CMD_VIDEO_START, body, expectedOp = 0)
+            val elapsedMs = (System.currentTimeMillis() - txStartMs).coerceAtLeast(0L)
+            videoStartSentForQuality = quality
+            com.example.core.data.StartupPerfTracker.markCameraTx102(cameraName)
+            ConnectionTraceLog.info(
+                TraceTag.MISS,
+                "$cameraName: TX 0x1001->0x102 video_start ACK/sent (${elapsedMs}ms)"
+            )
+        } catch (t: Throwable) {
+            val elapsedMs = (System.currentTimeMillis() - txStartMs).coerceAtLeast(0L)
+            ConnectionTraceLog.warn(
+                TraceTag.MISS,
+                "$cameraName: TX 0x1001->0x102 video_start failed (${elapsedMs}ms): ${t.message}"
+            )
+            throw t
+        }
     }
 
     private fun emitStats(myGen: Long, state: ConnectionState, detail: String, error: String?) {
