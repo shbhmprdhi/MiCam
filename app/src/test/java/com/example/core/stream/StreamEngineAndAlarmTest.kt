@@ -47,10 +47,12 @@ class StreamEngineAndAlarmTest {
             assertEquals("${preset.id} must fade out to 0", 0, pcm.last().toInt())
         }
 
-        // Strobe Alert double-pulse must contain explicit silent pause segments between pulses
+        // Piezo Beep (Strobe Alert) triple-beep must contain explicit silent gaps between beeps and in pause
         val strobePcm = AlarmAndToneSynthesizer.generateSecuritySirenPcm(durationSec = 3, preset = AlarmPreset.STROBE_ALERT)
-        val pauseSample = (260 * AlarmAndToneSynthesizer.SAMPLE_RATE_HZ) / 1000
-        assertEquals("Strobe Alert gap should be silent", 0, strobePcm[pauseSample].toInt())
+        val interBeepGapSample = (140 * AlarmAndToneSynthesizer.SAMPLE_RATE_HZ) / 1000
+        val cyclePauseSample = (580 * AlarmAndToneSynthesizer.SAMPLE_RATE_HZ) / 1000
+        assertEquals("Piezo Beep inter-beep gap should be silent", 0, strobePcm[interBeepGapSample].toInt())
+        assertEquals("Piezo Beep cycle pause should be silent", 0, strobePcm[cyclePauseSample].toInt())
     }
 
     @Test
@@ -251,33 +253,44 @@ class StreamEngineAndAlarmTest {
     }
 
     @Test
-    fun sirenPresets_haveContinuousPhaseAndSmoothStepEdges() {
+    fun buzzerPresets_haveContinuousPhaseSmoothEdgesAndNoDcOffset() {
         val klaxon = AlarmAndToneSynthesizer.generateSecuritySirenPcm(3, AlarmPreset.KLAXON_HILO)
         val wail = AlarmAndToneSynthesizer.generateSecuritySirenPcm(3, AlarmPreset.SECURITY_WAIL)
         val strobe = AlarmAndToneSynthesizer.generateSecuritySirenPcm(3, AlarmPreset.STROBE_ALERT)
 
-        // Klaxon hi-lo switch occurs at 400 ms (sample 3200): raised-cosine step fade must stay near zero
-        val klaxonSwitchSample = 3_200
+        // Piezo Hi-Lo switch occurs at 260 ms (sample 2080): raised-cosine step fade must stay near zero
+        val klaxonSwitchSample = 2_080
         assertTrue(
-            "Klaxon switch boundary sample should be faded near zero, got ${klaxon[klaxonSwitchSample]}",
+            "Piezo Hi-Lo switch boundary sample should be faded near zero, got ${klaxon[klaxonSwitchSample]}",
             abs(klaxon[klaxonSwitchSample].toInt()) < 400
         )
         assertTrue(
-            "Klaxon pre-switch sample should be faded near zero, got ${klaxon[klaxonSwitchSample - 1]}",
+            "Piezo Hi-Lo pre-switch sample should be faded near zero, got ${klaxon[klaxonSwitchSample - 1]}",
             abs(klaxon[klaxonSwitchSample - 1].toInt()) < 400
         )
 
-        // Strobe double-pulse edges at 0 ms, 250 ms (2000), 330 ms (2640), 580 ms (4640) must fade near zero
-        listOf(0, 1_999, 2_640, 4_639).forEach { idx ->
+        // Piezo Beep triple-beep edges at 0 ms, 120 ms (960), 160 ms (1280), 280 ms (2240), 320 ms (2560), 440 ms (3520)
+        listOf(0, 959, 1_280, 2_239, 2_560, 3_519).forEach { idx ->
             assertTrue(
-                "Strobe pulse edge sample $idx should be near zero, got ${strobe[idx]}",
+                "Piezo Beep pulse edge sample $idx should be near zero, got ${strobe[idx]}",
                 abs(strobe[idx].toInt()) < 500
             )
         }
 
-        // Security Wail continuous sweep must never exhibit a large phase discontinuity jump
-        val maxDelta = (1 until wail.size).maxOf { abs(wail[it].toInt() - wail[it - 1].toInt()) }
-        assertTrue("Security Wail max sample-to-sample jump $maxDelta suggests phase discontinuity", maxDelta < 26_000)
+        // All 3 buzzer presets must stay DC-balanced and free of full-scale click discontinuities
+        listOf(
+            AlarmPreset.KLAXON_HILO to klaxon,
+            AlarmPreset.SECURITY_WAIL to wail,
+            AlarmPreset.STROBE_ALERT to strobe
+        ).forEach { (preset, pcm) ->
+            val avg = pcm.map { it.toDouble() }.average()
+            assertTrue("${preset.id} DC offset too high: $avg", abs(avg) < 250.0)
+            val maxDelta = (1 until pcm.size).maxOf { abs(pcm[it].toInt() - pcm[it - 1].toInt()) }
+            assertTrue(
+                "${preset.id} max sample-to-sample jump $maxDelta exceeds safe buzzer slope",
+                maxDelta < 36_000
+            )
+        }
     }
 
     @Test

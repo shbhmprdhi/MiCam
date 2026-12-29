@@ -35,7 +35,7 @@ object BackgroundActivityCoordinator {
         AI_DIGEST("AI Digest", isCritical = false)
     }
 
-    const val CHANNEL_ID = "chowkidaar_bg_silent"
+    const val CHANNEL_ID = "micam_bg_silent"
     const val NOTIFICATION_ID = 4900
 
     private val moduleLock = Any()

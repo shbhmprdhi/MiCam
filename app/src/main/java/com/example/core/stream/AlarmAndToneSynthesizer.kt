@@ -7,17 +7,19 @@ import kotlin.math.sin
 import kotlin.math.tanh
 
 enum class AlarmPreset(val id: String, val label: String, val subtitle: String) {
-    KLAXON_HILO("klaxon_hilo", "Klaxon Hi-Lo", "680 ↔ 1,020 Hz horn"),
-    SECURITY_WAIL("security_wail", "Security Wail", "650 ↔ 1,350 Hz siren"),
-    STROBE_ALERT("strobe_alert", "Strobe Alert", "900 + 1,180 Hz double-pulse"),
+    KLAXON_HILO("klaxon_hilo", "Piezo Hi-Lo", "960 ↔ 1,440 Hz 8-bit buzzer"),
+    SECURITY_WAIL("security_wail", "Retro Siren", "880 ↔ 1,520 Hz stepped buzzer"),
+    STROBE_ALERT("strobe_alert", "Piezo Beep", "1,280 Hz triple-beep buzzer"),
     PURE_1000HZ("pure_1000hz", "1 kHz Test", "Pure 1,000 Hz steady sine"),
     CUSTOM("custom", "Custom Tone", "Loaded audio file")
 }
 
 /**
  * Pure Kotlin 8 kHz mono PCM -> ITU-T G.711 A-law synthesizers for:
- * - 3 authoritative, speaker-safe Burglar Alarm horn/siren presets (soft-clipped 2nd/3rd harmonics,
- *   NO harsh square waves, peak strictly capped at 75% / -2.5 dBFS, 20 ms smooth fade-in/out).
+ * - 3 crisp, speaker-safe 8-bit piezo buzzer presets tuned for the MJSXJ18CM small speaker
+ *   (band-limited odd harmonics tapered below Nyquist, peak capped at 75% / -2.5 dBFS,
+ *   monotonic 20 ms raised-cosine fade-in/out starting and ending at 0).
+ * - Pure 1,000 Hz diagnostic sine tone (`PURE_1000HZ`).
  * - Custom tone PCMA8 frame slicing / looping + local phone preview decoding.
  * - Labs 440 Hz PTT audio verification tone (`160 B @ 20 ms`, 50 pkt/s).
  */
@@ -98,30 +100,25 @@ object AlarmAndToneSynthesizer {
     }
 
     /**
-     * `Klaxon Hi-Lo` (default authoritative burglar horn):
-     * Rhythmic 680 Hz <-> 1,020 Hz alternation every 400 ms with gentle 2nd/3rd harmonic warmth
-     * soft-clipped via `tanh`, 20 ms fade-in/out.
+     * `Piezo Hi-Lo` (default 8-bit buzzer):
+     * Crisp alternating 960 Hz <-> 1,440 Hz piezo tones every 260 ms using band-limited odd
+     * harmonics (square-like 8-bit character without 8 kHz Nyquist aliasing or low-end mud).
      */
     private fun generateKlaxonHiLoPcm(durationSec: Int): ShortArray {
         val totalSamples = durationSec * SAMPLE_RATE_HZ
-        val stepSamples = (400 * SAMPLE_RATE_HZ) / 1000 // 400 ms per tone
+        val stepSamples = (260 * SAMPLE_RATE_HZ) / 1000 // 260 ms per tone
+        val stepFadeSamples = (8 * SAMPLE_RATE_HZ) / 1000
         val fadeSamples = (FADE_MS * SAMPLE_RATE_HZ) / 1000
-        val norm = tanh(1.1)
         val pcm = ShortArray(totalSamples)
         var phase = 0.0
         for (i in 0 until totalSamples) {
             val stepIdx = i / stepSamples
             val posInStep = i % stepSamples
-            val freqHz = if (stepIdx % 2 == 0) 680.0 else 1_020.0
-            // Gentle band-limited 2nd + 3rd harmonic warmth (tapered well below 4 kHz Nyquist)
-            val h2 = 0.24 * nyquistTaper(2.0 * freqHz)
-            val h3 = 0.10 * nyquistTaper(3.0 * freqHz)
-            val raw = sin(phase) + h2 * sin(2.0 * phase) + h3 * sin(3.0 * phase)
-            val maxSum = 1.0 + h2 + h3
-            val soft = tanh((raw / maxSum) * 1.1) / norm
-            val stepEnv = raisedCosineEnvelope(posInStep, stepSamples, (8 * SAMPLE_RATE_HZ) / 1000)
+            val freqHz = if (stepIdx % 2 == 0) 960.0 else 1_440.0
+            val buzzer = piezoBuzzerSample(phase, freqHz)
+            val stepEnv = raisedCosineEnvelope(posInStep, stepSamples, stepFadeSamples)
             val globalEnv = raisedCosineEnvelope(i, totalSamples, fadeSamples)
-            pcm[i] = (soft * stepEnv * globalEnv * MAX_PCM_PEAK).toInt()
+            pcm[i] = (buzzer * stepEnv * globalEnv * MAX_PCM_PEAK).toInt()
                 .coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
             phase += TWO_PI * freqHz / SAMPLE_RATE_HZ.toDouble()
             if (phase >= TWO_PI) phase -= TWO_PI
@@ -130,32 +127,33 @@ object AlarmAndToneSynthesizer {
     }
 
     /**
-     * `Security Wail`:
-     * Continuous slow sweeping 650 Hz <-> 1,350 Hz siren (1.2 s rise, 0.6 s fall, zero chirpy gaps).
-     * Harmonics taper smoothly below the 4 kHz Nyquist limit to prevent metallic aliasing warble.
+     * `Retro Siren` (8-bit stepped piezo siren):
+     * Continuous-phase 8-step retro rise (880 -> 1,520 Hz over 800 ms) and crisp 4-step fall
+     * (400 ms) with band-limited odd-harmonic buzzer timbre and zero DC offset.
      */
     private fun generateSecurityWailPcm(durationSec: Int): ShortArray {
         val totalSamples = durationSec * SAMPLE_RATE_HZ
-        val riseSamples = (1_200 * SAMPLE_RATE_HZ) / 1000
-        val fallSamples = (600 * SAMPLE_RATE_HZ) / 1000
+        val riseSamples = (800 * SAMPLE_RATE_HZ) / 1000
+        val fallSamples = (400 * SAMPLE_RATE_HZ) / 1000
         val cycleLen = riseSamples + fallSamples
         val fadeSamples = (FADE_MS * SAMPLE_RATE_HZ) / 1000
+        val riseSteps = 8
+        val fallSteps = 4
         val pcm = ShortArray(totalSamples)
         var phase = 0.0
         for (i in 0 until totalSamples) {
             val pos = i % cycleLen
-            val normSweep = if (pos < riseSamples) {
-                pos.toDouble() / riseSamples.toDouble()
+            val freqHz = if (pos < riseSamples) {
+                val step = (pos * riseSteps) / riseSamples
+                880.0 + (640.0 * step.toDouble() / (riseSteps - 1).toDouble())
             } else {
-                1.0 - ((pos - riseSamples).toDouble() / fallSamples.toDouble())
+                val fPos = pos - riseSamples
+                val step = (fPos * fallSteps) / fallSamples
+                1_520.0 - (640.0 * step.toDouble() / (fallSteps - 1).toDouble())
             }
-            val freqHz = 650.0 + (1_350.0 - 650.0) * normSweep
-            val h2 = 0.16 * nyquistTaper(2.0 * freqHz, fadeStart = 1_900.0, cutoff = 2_600.0)
-            val h3 = 0.06 * nyquistTaper(3.0 * freqHz, fadeStart = 1_900.0, cutoff = 2_600.0)
-            val raw = sin(phase) + h2 * sin(2.0 * phase) + h3 * sin(3.0 * phase)
-            val normalized = raw / (1.0 + h2 + h3)
+            val buzzer = piezoBuzzerSample(phase, freqHz)
             val globalEnv = raisedCosineEnvelope(i, totalSamples, fadeSamples)
-            pcm[i] = (normalized * globalEnv * MAX_PCM_PEAK).toInt()
+            pcm[i] = (buzzer * globalEnv * MAX_PCM_PEAK).toInt()
                 .coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
             phase += TWO_PI * freqHz / SAMPLE_RATE_HZ.toDouble()
             if (phase >= TWO_PI) phase -= TWO_PI
@@ -164,47 +162,54 @@ object AlarmAndToneSynthesizer {
     }
 
     /**
-     * `Strobe Alert`:
-     * Urgent double-pulse 900 Hz + 1,180 Hz chord (250 ms on, 80 ms gap, 250 ms on, 220 ms pause).
+     * `Piezo Beep` (8-bit triple-beep alert):
+     * Urgent 1,280 Hz piezo buzzer pattern (3 x 120 ms beeps, 40 ms silent gaps, 280 ms pause;
+     * 720 ms cycle) with smooth 8 ms raised-cosine pulse edges and exact silence in gaps.
      */
     private fun generateStrobeAlertPcm(durationSec: Int): ShortArray {
         val totalSamples = durationSec * SAMPLE_RATE_HZ
-        val onSamples = (250 * SAMPLE_RATE_HZ) / 1000
-        val shortGap = (80 * SAMPLE_RATE_HZ) / 1000
-        val longPause = (220 * SAMPLE_RATE_HZ) / 1000
-        val cycleLen = onSamples + shortGap + onSamples + longPause // 800 ms cycle
+        val onSamples = (120 * SAMPLE_RATE_HZ) / 1000
+        val shortGap = (40 * SAMPLE_RATE_HZ) / 1000
+        val longPause = (280 * SAMPLE_RATE_HZ) / 1000
+        val pulsePeriod = onSamples + shortGap
+        val cycleLen = 3 * onSamples + 2 * shortGap + longPause // 720 ms cycle
+        val pulseFadeSamples = (8 * SAMPLE_RATE_HZ) / 1000
         val fadeSamples = (FADE_MS * SAMPLE_RATE_HZ) / 1000
-        val norm = tanh(1.1)
         val pcm = ShortArray(totalSamples)
-        var p1 = 0.0
-        var p2 = 0.0
-        val inc1 = TWO_PI * 900.0 / SAMPLE_RATE_HZ.toDouble()
-        val inc2 = TWO_PI * 1_180.0 / SAMPLE_RATE_HZ.toDouble()
-        val h2Weight = 0.12 * nyquistTaper(2.0 * 900.0)
+        var phase = 0.0
+        val freqHz = 1_280.0
+        val inc = TWO_PI * freqHz / SAMPLE_RATE_HZ.toDouble()
         for (i in 0 until totalSamples) {
             val pos = i % cycleLen
-            val pulsePos = when {
-                pos < onSamples -> pos
-                pos in (onSamples + shortGap) until (onSamples + shortGap + onSamples) ->
-                    pos - (onSamples + shortGap)
-                else -> -1
-            }
-            if (pulsePos < 0) {
+            val activeTripleSpan = 3 * onSamples + 2 * shortGap
+            val inPulse = pos < activeTripleSpan && (pos % pulsePeriod) < onSamples
+            if (!inPulse) {
                 pcm[i] = 0
+                phase = 0.0
                 continue
             }
-            val chord = (0.55 * sin(p1) + 0.45 * sin(p2) + h2Weight * sin(2.0 * p1)) / (1.0 + h2Weight)
-            val soft = tanh(chord * 1.1) / norm
-            val pulseEnv = raisedCosineEnvelope(pulsePos, onSamples, (10 * SAMPLE_RATE_HZ) / 1000)
+            val pulsePos = pos % pulsePeriod
+            val buzzer = piezoBuzzerSample(phase, freqHz)
+            val pulseEnv = raisedCosineEnvelope(pulsePos, onSamples, pulseFadeSamples)
             val globalEnv = raisedCosineEnvelope(i, totalSamples, fadeSamples)
-            pcm[i] = (soft * pulseEnv * globalEnv * MAX_PCM_PEAK).toInt()
+            pcm[i] = (buzzer * pulseEnv * globalEnv * MAX_PCM_PEAK).toInt()
                 .coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
-            p1 += inc1
-            if (p1 >= TWO_PI) p1 -= TWO_PI
-            p2 += inc2
-            if (p2 >= TWO_PI) p2 -= TWO_PI
+            phase += inc
+            if (phase >= TWO_PI) phase -= TWO_PI
         }
         return pcm
+    }
+
+    /**
+     * Band-limited odd-harmonic 8-bit piezo/buzzer waveform (zero DC offset, soft `tanh` knee,
+     * upper harmonics rolled off well below the 4 kHz Nyquist limit to stay crisp at 8 kHz PCMA8).
+     */
+    private fun piezoBuzzerSample(phase: Double, freqHz: Double): Double {
+        val h3 = 0.30 * nyquistTaper(3.0 * freqHz, fadeStart = 2_400.0, cutoff = 3_400.0)
+        val h5 = 0.16 * nyquistTaper(5.0 * freqHz, fadeStart = 2_400.0, cutoff = 3_400.0)
+        val raw = sin(phase) + h3 * sin(3.0 * phase) + h5 * sin(5.0 * phase)
+        val norm = tanh(1.15)
+        return tanh((raw / (1.0 + h3 + h5)) * 1.15) / norm
     }
 
     /**

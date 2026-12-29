@@ -394,7 +394,7 @@ class XiaomiLongPollingAuthClient(
             }
         }
 
-        private const val AUTH_RETURN_CHANNEL_ID = "chowkidaar_auth_return"
+        private const val AUTH_RETURN_CHANNEL_ID = "micam_auth_return"
         private const val AUTH_RETURN_NOTIF_ID = 4910
 
         /**

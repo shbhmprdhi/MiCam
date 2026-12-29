@@ -39,12 +39,12 @@ class SemverAndUpdaterTest {
         val manifest = UpdateManifest(
             versionName = "1.2.0",
             versionCode = 200L,
-            apkName = "Chowkidaar-v1.2.0.apk",
+            apkName = "MiCam-v1.2.0.apk",
             sizeBytes = 12_345_678L,
             sha256 = "a".repeat(64),
             publishedAt = "2026-12-29T10:00:00Z",
             notes = "- Faster boot\n- Cleaner logs",
-            downloadUrl = "https://example.invalid/Chowkidaar-v1.2.0.apk"
+            downloadUrl = "https://example.invalid/MiCam-v1.2.0.apk"
         )
 
         // Newer versionCode -> Found
@@ -123,32 +123,32 @@ class SemverAndUpdaterTest {
             {
               "versionName": "1.2.0",
               "versionCode": 9500,
-              "apkName": "Chowkidaar-v1.2.0.apk",
+              "apkName": "MiCam-v1.2.0.apk",
               "sizeBytes": 18874368,
               "sha256": "${"a".repeat(64)}",
               "publishedAt": "2026-12-29T12:00:00Z",
               "notes": "- Fix 90Hz scroll\n- Simplify updater",
-              "downloadUrl": "https://example.invalid/Chowkidaar-v1.2.0.apk"
+              "downloadUrl": "https://example.invalid/MiCam-v1.2.0.apk"
             }
         """.trimIndent()
         val parsed = json.decodeFromString<UpdateManifest>(sampleJson)
         assertEquals("1.2.0", parsed.versionName)
         assertEquals(9500L, parsed.versionCode)
-        assertEquals("Chowkidaar-v1.2.0.apk", parsed.apkName)
+        assertEquals("MiCam-v1.2.0.apk", parsed.apkName)
         assertEquals(18874368L, parsed.sizeBytes)
         assertEquals("2026-12-29T12:00:00Z", parsed.publishedAt)
-        assertEquals("https://example.invalid/Chowkidaar-v1.2.0.apk", parsed.downloadUrl)
+        assertEquals("https://example.invalid/MiCam-v1.2.0.apk", parsed.downloadUrl)
         assertEquals(2, StableUpdateSelector.notesToBullets(parsed.notes).size)
 
         val shaA = "a".repeat(64)
         val shaB = "b".repeat(64)
         val sumsText = """
-            $shaA  Chowkidaar-other.apk
-            $shaB  Chowkidaar-v1.2.0.apk
+            $shaA  MiCam-other.apk
+            $shaB  MiCam-v1.2.0.apk
         """.trimIndent()
-        assertEquals(shaB, Sha256SumsParser.parse(sumsText, "Chowkidaar-v1.2.0.apk"))
-        assertNull(Sha256SumsParser.parse(sumsText, "Chowkidaar-missing.apk"))
-        assertNull(Sha256SumsParser.parse("invalid-checksum", "Chowkidaar.apk"))
+        assertEquals(shaB, Sha256SumsParser.parse(sumsText, "MiCam-v1.2.0.apk"))
+        assertNull(Sha256SumsParser.parse(sumsText, "MiCam-missing.apk"))
+        assertNull(Sha256SumsParser.parse("invalid-checksum", "MiCam.apk"))
     }
 
     @Test

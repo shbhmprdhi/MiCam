@@ -870,6 +870,9 @@ class MiCamViewModel(
                 manualPrompt = null,
                 manualQueueIndex = 0,
                 manualQueueTotal = 0,
+                lastReport = null,
+                lastReportText = null,
+                lastExportPath = null,
                 exportFeedback = null
             )
         }
@@ -927,6 +930,16 @@ class MiCamViewModel(
         labsRunner?.cancelPendingPrompt()
         labsRunJob?.cancel()
         labsRunJob = null
+        _labsUiState.update {
+            it.copy(
+                isRunning = false,
+                currentTestId = null,
+                manualPrompt = null,
+                manualQueueIndex = 0,
+                manualQueueTotal = 0,
+                currentStatusLine = "Run stopped"
+            )
+        }
     }
 
     fun copyLabsReportText(onReadyToCopy: (String) -> Unit) {
@@ -948,7 +961,7 @@ class MiCamViewModel(
                         report = report,
                         cameras = repository.cameraStates.value,
                         network = repository.networkStatus.value,
-                        events = repository.traceEntries.value,
+                        events = com.example.core.protocol.ConnectionTraceLog.snapshotNow(),
                         telegramMetricsJson = repository.telegramVaultManager?.buildMetricsJsonForReport()
                     )
                 }
@@ -987,7 +1000,7 @@ class MiCamViewModel(
                         report = report,
                         cameras = repository.cameraStates.value,
                         network = repository.networkStatus.value,
-                        events = repository.traceEntries.value,
+                        events = com.example.core.protocol.ConnectionTraceLog.snapshotNow(),
                         telegramMetricsJson = repository.telegramVaultManager?.buildMetricsJsonForReport()
                     )
                 }

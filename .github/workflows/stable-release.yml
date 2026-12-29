@@ -191,10 +191,10 @@ jobs:
               json.dump(data, f, indent=2)
           PY
 
-      - name: Build and verify chowkidaar-context.txt
+      - name: Build and verify micam-context.txt
         if: steps.signing.outputs.configured == 'true'
         shell: bash
-        run: bash .github/scripts/build_context_bundle.sh "${RUNNER_TEMP}/chowkidaar-context.txt"
+        run: bash .github/scripts/build_context_bundle.sh "${RUNNER_TEMP}/micam-context.txt"
 
       - name: Publish GitHub Stable Release
         if: steps.signing.outputs.configured == 'true'
@@ -213,8 +213,8 @@ jobs:
             dist-stable/MiCam-v${{ steps.version.outputs.version_name }}.apk
             dist-stable/SHA256SUMS.txt
             dist-stable/update-stable.json
-            ${{ runner.temp }}/chowkidaar-context.txt
+            ${{ runner.temp }}/micam-context.txt
 
       - name: Delete temporary keystore and context bundle (always)
         if: always()
-        run: rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/chowkidaar-context.txt"
+        run: rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/micam-context.txt"
