@@ -2,36 +2,39 @@ package com.example.core.updater
 
 /**
  * Pure Kotlin semantic version parser & comparator supporting `major.minor.patch`
- * (and date-based `YYYY.MM.DD`) with optional `-beta.N` prerelease suffixes.
+ * (and optional `v` prefix or prerelease suffix) for fallback update checks.
  */
 data class Semver(
     val major: Int,
     val minor: Int,
     val patch: Int,
-    val betaNumber: Int? = null
+    val prerelease: String? = null
 ) : Comparable<Semver> {
 
-    val isPrerelease: Boolean get() = betaNumber != null
+    val isPrerelease: Boolean get() = !prerelease.isNullOrBlank()
 
     override fun compareTo(other: Semver): Int {
         major.compareTo(other.major).takeIf { it != 0 }?.let { return it }
         minor.compareTo(other.minor).takeIf { it != 0 }?.let { return it }
         patch.compareTo(other.patch).takeIf { it != 0 }?.let { return it }
         return when {
-            this.betaNumber == null && other.betaNumber == null -> 0
-            this.betaNumber == null && other.betaNumber != null -> 1   // stable > beta of same core
-            this.betaNumber != null && other.betaNumber == null -> -1  // beta < stable of same core
-            else -> this.betaNumber!!.compareTo(other.betaNumber!!)
+            this.prerelease == null && other.prerelease == null -> 0
+            this.prerelease == null && other.prerelease != null -> 1
+            this.prerelease != null && other.prerelease == null -> -1
+            else -> comparePrerelease(this.prerelease!!, other.prerelease!!)
         }
     }
 
     override fun toString(): String = buildString {
         append("$major.$minor.$patch")
-        if (betaNumber != null) append("-beta.$betaNumber")
+        if (!prerelease.isNullOrBlank()) append("-$prerelease")
     }
 
     companion object {
-        private val SEMVER_REGEX = Regex("^v?(\\d+)\\.(\\d+)(?:\\.(\\d+))?(?:-beta\\.(\\d+))?$", RegexOption.IGNORE_CASE)
+        private val SEMVER_REGEX = Regex(
+            "^v?(\\d+)\\.(\\d+)(?:\\.(\\d+))?(?:-([0-9A-Za-z.-]+))?$",
+            RegexOption.IGNORE_CASE
+        )
 
         fun parseOrNull(raw: String?): Semver? {
             val trimmed = raw?.trim().orEmpty()
@@ -39,29 +42,23 @@ data class Semver(
             val major = match.groupValues[1].toIntOrNull() ?: return null
             val minor = match.groupValues[2].toIntOrNull() ?: return null
             val patch = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
-            val beta = match.groupValues[4].takeIf { it.isNotEmpty() }?.toIntOrNull()
-            return Semver(major = major, minor = minor, patch = patch, betaNumber = beta)
+            val pre = match.groupValues[4].takeIf { it.isNotEmpty() }
+            return Semver(major = major, minor = minor, patch = patch, prerelease = pre)
         }
 
-        /**
-         * Returns true when switching from a newer installed Beta build to an older Stable build
-         * must be blocked to prevent an accidental downgrade.
-         */
-        fun isDowngradeBlocked(
-            currentVersionCode: Long,
-            currentVersionName: String,
-            targetVersionCode: Long,
-            targetVersionName: String,
-            targetChannel: UpdateChannel
-        ): Boolean {
-            if (targetChannel != UpdateChannel.STABLE) return false
-            if (targetVersionCode < currentVersionCode) return true
-            if (targetVersionCode == currentVersionCode) {
-                val cur = parseOrNull(currentVersionName)
-                val tgt = parseOrNull(targetVersionName)
-                if (cur != null && tgt != null && tgt < cur) return true
+        private fun comparePrerelease(a: String, b: String): Int {
+            val partsA = a.split('.')
+            val partsB = b.split('.')
+            val count = maxOf(partsA.size, partsB.size)
+            for (i in 0 until count) {
+                val pa = partsA.getOrNull(i) ?: return -1
+                val pb = partsB.getOrNull(i) ?: return 1
+                val na = pa.toIntOrNull()
+                val nb = pb.toIntOrNull()
+                val cmp = if (na != null && nb != null) na.compareTo(nb) else pa.compareTo(pb, ignoreCase = true)
+                if (cmp != 0) return cmp
             }
-            return false
+            return 0
         }
     }
 }

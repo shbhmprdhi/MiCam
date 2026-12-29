@@ -121,7 +121,6 @@ class MiCamApp : Application(), Configuration.Provider {
                 if (fullPrefs.updaterAutoCheck && fullPrefs.updaterRepoSlug.isNotBlank()) {
                     updater.checkForUpdates(
                         repoSlug = fullPrefs.updaterRepoSlug,
-                        channel = com.example.core.updater.UpdateChannel.fromStored(fullPrefs.updaterChannel),
                         skippedVersionCode = fullPrefs.updaterSkippedVersionCode,
                         cachedEtag = fullPrefs.updaterEtag,
                         optionalPat = fullPrefs.updaterPat,

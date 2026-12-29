@@ -20,10 +20,10 @@
 - **Context:** Mixing automated stress tests with manual bug repro traces made analysis noisy and slow to copy into chats.
 - **Consequences:** Both export paths pass through fail-closed `LogSanitizer.sanitizeOrFailClosed()` before copy or share.
 
-## ADR-005: Single-App Dual-Channel Releases (`Beta` + `Stable`) & Monotonic `versionCode`
-- **Decision:** Ship both `Beta` (fast auto-build on `main`, `isMinifyEnabled = false`, `arm64-v8a`) and `Stable` (tag/dispatch R8-optimised release) under the **same `applicationId` and signing key** with strictly monotonic `versionCode`.
-- **Context:** Allows seamless in-place upgrades between Beta and Stable without uninstalling or losing Tink-encrypted camera/Telegram state.
-- **Consequences:** In-app updater blocks automatic downgrades when switching from a newer Beta to an older Stable (*"On newer Beta — you'll move to Stable on the next Stable release"*).
+## ADR-005: Single-Channel Stable GitHub Releases & Monotonic `versionCode`
+- **Decision:** Publish only R8-optimised **Stable** releases via GitHub Releases (`v*` tags or manual `workflow_dispatch`), while running small incremental/beta testing strictly via local USB `debug` installs. Both share the same `applicationId` and signing key (when gitignored local `keystore.properties` is present) with strictly monotonic `versionCode`.
+- **Context:** Eliminates noisy auto-release PRs and multi-channel updater complexity while keeping in-place upgrades seamless without losing Tink-encrypted state.
+- **Consequences:** In-app updater fetches `releases/latest/download/update-stable.json` directly (no PAT needed), checks every 12h, compares strictly by `versionCode` (with Semver fallback), and verifies SHA-256 before installing.
 
 ## ADR-006: Fail-Closed Deterministic Trace Redaction
 - **Decision:** Route all exported `.txt` traces and Lab reports through `core.logging.LogSanitizer` with deterministic aliases (`<DID_A>`, `<UID_A>`, `<LAN_IP_A>`, `<BOT_HANDLE>`, `<CHAT_ID>`) and a post-redaction `auditClean()` gate.

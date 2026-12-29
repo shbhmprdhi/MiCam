@@ -17,35 +17,59 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   stable:
     name: Build & Publish Stable APK (R8 Optimised)
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    permissions:
+      contents: write
 
     steps:
+      - name: Check signing secrets configuration
+        id: signing
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::ANDROID_KEYSTORE_BASE64 (or companion signing secret) is not configured yet. Skipping signed Stable release build and publish."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        if: steps.signing.outputs.configured == 'true'
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Resolve version metadata
         id: version
+        if: steps.signing.outputs.configured == 'true'
         env:
           INPUT_VER: ${{ github.event.inputs.version_name }}
           INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+        shell: bash
         run: |
+          set -euo pipefail
           if [ -n "$INPUT_VER" ]; then
             VN="${INPUT_VER#v}"
           else
@@ -68,86 +92,83 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Stable target: $VN (code=$VC)"
 
-      - name: Verify signing secrets
-        id: signing
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
-            echo "ERROR: Stable release requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets."
-            exit 1
-          fi
-          echo "configured=true" >> "$GITHUB_OUTPUT"
-
       - name: Decode release keystore to temp dir
+        if: steps.signing.outputs.configured == 'true'
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: bash
         run: |
+          set -euo pipefail
           echo "$KS_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           chmod 600 "$RUNNER_TEMP/release.jks"
 
       - name: Run unit tests
+        if: steps.signing.outputs.configured == 'true'
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Build R8-optimised Stable APK
+      - name: Build R8-optimised signed Release APK
+        if: steps.signing.outputs.configured == 'true'
         env:
           ANDROID_KEYSTORE_PATH: ${{ format('{0}/release.jks', runner.temp) }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew assembleStable \
+          ./gradlew assembleRelease \
             -PversionName="${{ steps.version.outputs.version_name }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}" \
             --no-daemon --stacktrace
 
       - name: Prepare release artifacts (APK, SHA256SUMS.txt, update-stable.json)
+        if: steps.signing.outputs.configured == 'true'
         env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          TAG: ${{ steps.version.outputs.tag }}
+          REPO: ${{ github.repository }}
           NOTES: ${{ steps.version.outputs.notes }}
+        shell: bash
         run: |
           set -euo pipefail
           OUT_DIR="dist-stable"
+          rm -rf "$OUT_DIR"
           mkdir -p "$OUT_DIR"
-          SRC_APK=$(find app/build/outputs/apk/stable -name '*.apk' | head -n 1)
-          APK_NAME="MiCam-v${{ steps.version.outputs.version_name }}.apk"
+          SRC_APK=$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          if [ -z "$SRC_APK" ]; then
+            echo "ERROR: No APK found under app/build/outputs/apk/release"
+            exit 1
+          fi
+          APK_NAME="Chowkidaar-v${VERSION_NAME}.apk"
           cp "$SRC_APK" "$OUT_DIR/$APK_NAME"
 
           (cd "$OUT_DIR" && sha256sum "$APK_NAME" > SHA256SUMS.txt)
           SHA256=$(awk '{print $1}' "$OUT_DIR/SHA256SUMS.txt")
           SIZE_BYTES=$(stat -c%s "$OUT_DIR/$APK_NAME")
-          REPO="${{ github.repository }}"
-          TAG="${{ steps.version.outputs.tag }}"
-          APK_URL="https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
+          DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
 
-          python3 - <<PY
-          import json, os, datetime
-          raw_notes = os.environ.get("NOTES", "")
-          bullets = [line.lstrip("-* ").strip() for line in raw_notes.splitlines() if line.strip()][:12]
-          if not bullets:
-              bullets = ["Stable R8-optimised release."]
+          APK_NAME="$APK_NAME" SHA256="$SHA256" SIZE_BYTES="$SIZE_BYTES" DOWNLOAD_URL="$DOWNLOAD_URL" python3 - <<'PY'
+          import datetime, json, os
+
           data = {
-              "channel": "stable",
-              "versionName": "${{ steps.version.outputs.version_name }}",
-              "versionCode": int("${{ steps.version.outputs.version_code }}"),
-              "apkName": "$APK_NAME",
-              "apkUrl": "$APK_URL",
-              "sha256": "$SHA256",
-              "sizeBytes": int("$SIZE_BYTES"),
-              "publishedAtIso": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "changelog": bullets
+              "versionName": os.environ["VERSION_NAME"],
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "apkName": os.environ["APK_NAME"],
+              "sizeBytes": int(os.environ["SIZE_BYTES"]),
+              "sha256": os.environ["SHA256"].lower(),
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": os.environ.get("NOTES", "").strip() or "Stable R8-optimised release.",
+              "downloadUrl": os.environ["DOWNLOAD_URL"],
           }
-          with open("$OUT_DIR/update-stable.json", "w", encoding="utf-8") as f:
+          with open("dist-stable/update-stable.json", "w", encoding="utf-8") as f:
               json.dump(data, f, indent=2)
           PY
 
       - name: Publish GitHub Stable Release
-        uses: softprops/action-gh-release@v2
+        if: steps.signing.outputs.configured == 'true'
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: MiCam ${{ steps.version.outputs.version_name }}
+          name: Chowkidaar ${{ steps.version.outputs.version_name }}
           prerelease: false
           make_latest: "true"
           body: |
@@ -156,7 +177,7 @@ jobs:
             ---
             SHA-256 checksum included in `SHA256SUMS.txt` and verified automatically by the in-app updater.
           files: |
-            dist-stable/MiCam-v${{ steps.version.outputs.version_name }}.apk
+            dist-stable/Chowkidaar-v${{ steps.version.outputs.version_name }}.apk
             dist-stable/SHA256SUMS.txt
             dist-stable/update-stable.json
 

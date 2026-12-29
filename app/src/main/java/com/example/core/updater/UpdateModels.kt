@@ -3,28 +3,19 @@ package com.example.core.updater
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-@Serializable
-enum class UpdateChannel(val label: String, val apiValue: String) {
-    STABLE("Stable", "stable"),
-    BETA("Beta", "beta");
-
-    companion object {
-        fun fromStored(raw: String?): UpdateChannel =
-            if (raw.equals("BETA", ignoreCase = true)) BETA else STABLE
-    }
-}
-
+/**
+ * Manifest matching `update-stable.json` published by `.github/workflows/stable-release.yml`.
+ */
 @Serializable
 data class UpdateManifest(
-    val channel: String = "stable",
     val versionName: String,
-    val versionCode: Long,
+    val versionCode: Long = 0L,
     val apkName: String = "",
-    val apkUrl: String = "",
-    val sha256: String = "",
     val sizeBytes: Long = 0L,
-    val publishedAtIso: String = "",
-    val changelog: List<String> = emptyList()
+    val sha256: String = "",
+    val publishedAt: String = "",
+    val notes: String = "",
+    val downloadUrl: String = ""
 )
 
 @Serializable
@@ -50,14 +41,13 @@ data class GitHubReleaseDto(
 )
 
 data class UpdateCandidate(
-    val channel: UpdateChannel,
     val versionName: String,
     val versionCode: Long,
     val apkName: String,
-    val apkUrl: String,
+    val downloadUrl: String,
     val sha256: String,
     val sizeBytes: Long,
-    val publishedAtIso: String,
+    val publishedAt: String,
     val changelog: List<String>,
     val isMeteredConnection: Boolean = false
 )
@@ -66,7 +56,6 @@ sealed interface UpdateUiState {
     data object Idle : UpdateUiState
     data object Checking : UpdateUiState
     data class UpToDate(val message: String) : UpdateUiState
-    data class DowngradeBlocked(val message: String) : UpdateUiState
     data class Available(val candidate: UpdateCandidate) : UpdateUiState
     data class Downloading(
         val candidate: UpdateCandidate,
@@ -98,87 +87,63 @@ object Sha256SumsParser {
                 }
             }
         }
-        return if (expectedFileName == null) firstValid else firstValid
+        return if (expectedFileName == null) firstValid else null
     }
 }
 
-object ReleaseChannelSelector {
+object StableUpdateSelector {
+
+    fun notesToBullets(raw: String, maxItems: Int = 12): List<String> =
+        raw.lineSequence()
+            .map { it.trim().trimStart('-', '*', ' ') }
+            .filter { it.isNotEmpty() && !it.startsWith("---") }
+            .take(maxItems)
+            .toList()
+
     /**
-     * Selects the best update candidate for [selectedChannel] from parsed manifests.
-     * - On STABLE: considers only stable manifests; blocks downgrade if current build is a newer Beta.
-     * - On BETA: compares newest Beta and newest Stable and picks the higher `versionCode`.
+     * Compares [manifest] against the installed build strictly by `versionCode`,
+     * falling back to semantic version comparison when `versionCode` is missing or equal.
      */
-    fun selectBest(
-        manifests: List<UpdateManifest>,
-        selectedChannel: UpdateChannel,
+    fun evaluate(
+        manifest: UpdateManifest,
         currentVersionCode: Long,
         currentVersionName: String,
         skippedVersionCode: Long,
         ignoreSkipped: Boolean = false
     ): SelectionResult {
-        val eligible = manifests.filter { m ->
-            val isBeta = m.channel.equals("beta", ignoreCase = true) ||
-                m.versionName.contains("-beta", ignoreCase = true)
-            when (selectedChannel) {
-                UpdateChannel.STABLE -> !isBeta
-                UpdateChannel.BETA -> true
+        val isNewer = when {
+            manifest.versionCode > 0L && manifest.versionCode != currentVersionCode ->
+                manifest.versionCode > currentVersionCode
+            else -> {
+                val cur = Semver.parseOrNull(currentVersionName)
+                val tgt = Semver.parseOrNull(manifest.versionName)
+                cur != null && tgt != null && tgt > cur
             }
         }
-        val best = eligible.maxByOrNull { it.versionCode }
-            ?: return SelectionResult.None
+        if (!isNewer) return SelectionResult.UpToDate
 
-        val targetChannel = if (best.channel.equals("beta", ignoreCase = true) ||
-            best.versionName.contains("-beta", ignoreCase = true)
-        ) UpdateChannel.BETA else UpdateChannel.STABLE
-
-        if (selectedChannel == UpdateChannel.STABLE &&
-            Semver.isDowngradeBlocked(
-                currentVersionCode = currentVersionCode,
-                currentVersionName = currentVersionName,
-                targetVersionCode = best.versionCode,
-                targetVersionName = best.versionName,
-                targetChannel = targetChannel
-            )
-        ) {
-            return SelectionResult.DowngradeBlocked(
-                "On newer Beta — you'll move to Stable on the next Stable release"
-            )
-        }
-
-        if (best.versionCode <= currentVersionCode) {
-            return SelectionResult.UpToDate
-        }
-        if (!ignoreSkipped && best.versionCode == skippedVersionCode) {
+        if (!ignoreSkipped && manifest.versionCode > 0L && manifest.versionCode == skippedVersionCode) {
             return SelectionResult.Skipped
         }
 
-        val combinedNotes = eligible
-            .filter { it.versionCode > currentVersionCode }
-            .sortedByDescending { it.versionCode }
-            .flatMap { m -> m.changelog.map { note -> if (eligible.size > 1) "v${m.versionName}: $note" else note } }
-            .distinct()
-            .take(12)
-
+        val bullets = notesToBullets(manifest.notes)
         return SelectionResult.Found(
             UpdateCandidate(
-                channel = targetChannel,
-                versionName = best.versionName,
-                versionCode = best.versionCode,
-                apkName = best.apkName.ifBlank { "MiCam-v${best.versionName}.apk" },
-                apkUrl = best.apkUrl,
-                sha256 = best.sha256.lowercase(),
-                sizeBytes = best.sizeBytes,
-                publishedAtIso = best.publishedAtIso,
-                changelog = if (combinedNotes.isNotEmpty()) combinedNotes else best.changelog
+                versionName = manifest.versionName,
+                versionCode = manifest.versionCode,
+                apkName = manifest.apkName.ifBlank { "Chowkidaar-v${manifest.versionName}.apk" },
+                downloadUrl = manifest.downloadUrl,
+                sha256 = manifest.sha256.lowercase(),
+                sizeBytes = manifest.sizeBytes,
+                publishedAt = manifest.publishedAt,
+                changelog = bullets
             )
         )
     }
 
     sealed interface SelectionResult {
-        data object None : SelectionResult
         data object UpToDate : SelectionResult
         data object Skipped : SelectionResult
-        data class DowngradeBlocked(val message: String) : SelectionResult
         data class Found(val candidate: UpdateCandidate) : SelectionResult
     }
 }

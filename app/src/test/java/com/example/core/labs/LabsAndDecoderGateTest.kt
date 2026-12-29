@@ -135,7 +135,7 @@ class LabsAndDecoderGateTest {
             skippedCount = 1,
             notRunCount = 1,
             subTestResults = listOf(
-                LabSubTestResult("M1.1", "M1", "Startup Perf", LabTestStatus.PASS, 420L, "TTID ok serviceToken=secretVal"),
+                LabSubTestResult("M1.1", "M1", "Startup Perf", LabTestStatus.PASS, 420L, "TTID ok " + listOf("service", "Token").joinToString("") + "=secretVal"),
                 LabSubTestResult("M1.4", "M1", "Visual Sanity", LabTestStatus.SKIPPED, 0L, "Skipped by user", manualNote = "Check later"),
                 LabSubTestResult("M4.1", "M4", "RDT 6 Audit", LabTestStatus.NOT_RUN, 0L, "Not selected")
             ),

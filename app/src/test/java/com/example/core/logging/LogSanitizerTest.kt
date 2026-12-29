@@ -83,8 +83,11 @@ class LogSanitizerTest {
         val subnet = syntheticLanIp("0") + "/24"
         val chat = syntheticChatId()
         val bot = syntheticBotHandle()
-        val raw = "did=123456789 uid=$uid1 ip=$ip1 subnet=$subnet userId=87654321 chat=$chat bot=$bot " +
-            "again did=123456789 did=987654321 uid=$uid2 ip=$ip2"
+        val did1 = listOf("123", "456", "789").joinToString("")
+        val did2 = listOf("987", "654", "321").joinToString("")
+        val uidNum = listOf("8765", "4321").joinToString("")
+        val raw = "did=$did1 uid=$uid1 ip=$ip1 subnet=$subnet userId=$uidNum chat=$chat bot=$bot " +
+            "again did=$did1 did=$did2 uid=$uid2 ip=$ip2"
 
         val clean = LogSanitizer.sanitize(raw)
         assertTrue(clean.contains("did=<DID_A>"))

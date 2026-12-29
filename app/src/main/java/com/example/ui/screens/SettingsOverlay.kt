@@ -62,7 +62,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import com.example.core.updater.UpdateChannel
 import com.example.core.updater.UpdateUiState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -119,7 +118,6 @@ fun SettingsOverlay(
     onSetDecoderMode: (DecoderMode) -> Unit = {},
     updateState: UpdateUiState = UpdateUiState.Idle,
     onUpdateRepoSlug: (String) -> Unit = {},
-    onUpdateChannel: (UpdateChannel) -> Unit = {},
     onUpdateAutoCheck: (Boolean) -> Unit = {},
     onUpdatePat: (String) -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
@@ -550,12 +548,11 @@ fun SettingsOverlay(
 
                         HorizontalDivider(color = colors.hairline)
 
-                        // Dual-Channel In-App Updater (Public-Repo Friendly, No PAT Required)
-                        val activeChannel = UpdateChannel.fromStored(prefs.updaterChannel)
+                        // Stable In-App Updater (Public-Repo Friendly, No PAT Required)
                         SettingsActionRow(
                             icon = Icons.Rounded.SystemUpdate,
                             title = "Updates",
-                            subtitle = "${activeChannel.label} channel • v${com.example.BuildConfig.VERSION_NAME} • No PAT needed",
+                            subtitle = "Stable · v${com.example.BuildConfig.VERSION_NAME} · No PAT needed",
                             onClick = { expandedSection = if (expandedSection == "updates") null else "updates" }
                         )
                         AnimatedVisibility(
@@ -587,39 +584,15 @@ fun SettingsOverlay(
                                         .testTag("settings_updater_repo_input")
                                 )
                                 Text(
-                                    text = "Public repos require no PAT. Stable uses direct update-stable.json; Beta caches releases with ETag.",
+                                    text = "Public repos require no PAT. Checks GitHub Releases latest update-stable.json with SHA-256 verification.",
                                     color = colors.textSecondary,
                                     fontFamily = MonoFontFamily,
                                     fontSize = 10.sp,
                                     lineHeight = 14.sp
                                 )
 
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Release Channel", color = colors.textPrimary, fontFamily = SansFontFamily, fontSize = 12.sp)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        UpdateChannel.entries.forEach { ch ->
-                                            SegmentedChip(
-                                                label = ch.label,
-                                                selected = activeChannel == ch,
-                                                onClick = { onUpdateChannel(ch) },
-                                                modifier = Modifier.testTag("settings_updater_channel_${ch.apiValue}")
-                                            )
-                                        }
-                                    }
-                                    if (activeChannel == UpdateChannel.STABLE &&
-                                        com.example.BuildConfig.VERSION_NAME.contains("-beta", ignoreCase = true)
-                                    ) {
-                                        Text(
-                                            text = "On newer Beta — you'll move to Stable on the next Stable release",
-                                            color = colors.amber,
-                                            fontFamily = MonoFontFamily,
-                                            fontSize = 10.sp
-                                        )
-                                    }
-                                }
-
                                 PrefSwitchLine(
-                                    label = if (activeChannel == UpdateChannel.BETA) "Auto-check every 3h" else "Auto-check every 12h",
+                                    label = "Auto-check every 12h",
                                     checked = prefs.updaterAutoCheck,
                                     onChange = onUpdateAutoCheck
                                 )
@@ -628,7 +601,6 @@ fun SettingsOverlay(
                                     UpdateUiState.Idle -> "Ready to check"
                                     UpdateUiState.Checking -> "Checking GitHub Releases..."
                                     is UpdateUiState.UpToDate -> updateState.message
-                                    is UpdateUiState.DowngradeBlocked -> updateState.message
                                     is UpdateUiState.Available -> "Update available: v${updateState.candidate.versionName}"
                                     is UpdateUiState.Downloading -> "Downloading v${updateState.candidate.versionName}..."
                                     is UpdateUiState.ReadyToInstall -> "Verified APK ready to install"

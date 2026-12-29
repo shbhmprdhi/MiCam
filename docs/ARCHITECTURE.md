@@ -11,7 +11,7 @@ MiCam is a 100% Kotlin + Jetpack Compose + Material 3 Android application design
 | `core.telegram` | Bot-API-only Telegram Vault client, topic sync, pinned status card, UIDT background uploader | No (Pure Kotlin) |
 | `core.ai` | Free-tier Gemini client (`GeminiFreeClient`) with strict quota/privacy guards | No (Pure Kotlin) |
 | `core.logging` | Fail-closed `LogSanitizer` with deterministic alias redaction | No (Pure Kotlin) |
-| `core.updater` | Dual-channel (`Stable` / `Beta`) public-repo GitHub Releases updater with SHA-256 verification | No (Pure Kotlin) |
+| `core.updater` | Single-channel `Stable` public-repo GitHub Releases updater with SHA-256 verification | No (Pure Kotlin) |
 | `core.data` | Tink-encrypted preferences (`MiCamPreferences`), lean `BootTicketsStore`, `FastBootCache` | No (Pure Kotlin) |
 | `core.labs` | Unattended automated diagnostics suite + single-file `.txt` `LabReportExporter` | No (Pure Kotlin) |
 | `feature.surveillance` | On-device MediaPipe `efficientdet_lite0_int8.tflite` detector, bounding boxes, event history | Phone-only |
@@ -50,9 +50,8 @@ Cold start prioritizes getting live camera video on screen before initializing b
 - **`WidgetLiveFeedService`:** `connectedDevice` foreground service streaming `RGB_565` inline snapshots (~1.5 fps) with direct Play/Stop actions.
 - **`QuickPipActivity`:** Standalone low-overhead activity launched from the widget's green PiP button straight into floating 20+ fps video without booting the full Home shell.
 
-## Dual-Channel In-App Updater (`core.updater`)
+## Stable In-App Updater (`core.updater`)
 - **Public-Repo First:** Works with **zero GitHub PAT** required.
-  - `Stable`: fetches `releases/latest/download/update-stable.json`.
-  - `Beta`: queries `releases?per_page=10` with `If-None-Match` ETag caching (handles `304`, backs off on `403`/`429`).
+  - Fetches `https://github.com/{owner}/{repo}/releases/latest/download/update-stable.json` directly with `If-None-Match` ETag caching every 12h (plus manual **Check Now**).
   - Optional collapsible Tink-encrypted PAT field is available for private forks or higher API rate limits.
-- **Safety:** Never downgrades a newer Beta when switching to Stable; downloads into `cacheDir/updates/*.apk.part`, verifies exact SHA-256 against `SHA256SUMS.txt` / manifest, aborts and deletes on mismatch, prompts `ACTION_MANAGE_UNKNOWN_APP_SOURCES` when needed, and prunes old APKs after update.
+- **Safety:** Compares strictly by `versionCode` (with Semver fallback), downloads into `cacheDir/updates/*.apk.part`, verifies exact SHA-256 against manifest / `SHA256SUMS.txt`, aborts and deletes on mismatch, prompts `ACTION_MANAGE_UNKNOWN_APP_SOURCES` when needed, and prunes old APKs after update. Small/beta testing uses local USB `debug` installs.

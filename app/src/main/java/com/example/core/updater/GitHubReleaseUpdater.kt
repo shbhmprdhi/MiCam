@@ -26,13 +26,14 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
- * Dual-channel public-repo-friendly GitHub Releases updater (`core.updater`).
+ * Single-channel Stable GitHub Releases updater (`core.updater`).
  *
  * - Strictly gated behind [BootGate.awaitPhase1] so cold boot stays offline-WLAN-first.
  * - Uses a SoftAP-safe [OkHttpClient] pinned to the validated upstream internet [Network]
  *   (NEVER calls `bindProcessToNetwork()`).
- * - Requires NO GitHub PAT for public repositories (`update-stable.json` direct download on Stable;
- *   `releases?per_page=10` with `If-None-Match` ETag caching on Beta).
+ * - Requires NO GitHub PAT for public repositories: fetches
+ *   `https://github.com/{owner}/{repo}/releases/latest/download/update-stable.json` directly
+ *   with `If-None-Match` ETag support.
  * - Verifies exact SHA-256 before renaming `.apk.part` -> `.apk` or launching package installer.
  */
 class GitHubReleaseUpdater(
@@ -65,7 +66,7 @@ class GitHubReleaseUpdater(
     }
 
     private fun Request.Builder.withOptionalPat(pat: String): Request.Builder {
-        header("User-Agent", "MiCam-Updater/$currentVersionName")
+        header("User-Agent", "Chowkidaar-Updater/$currentVersionName")
         if (pat.isNotBlank()) {
             header("Authorization", "Bearer ${pat.trim()}")
         }
@@ -95,17 +96,11 @@ class GitHubReleaseUpdater(
         }
     }
 
-    fun autoCheckIntervalMs(channel: UpdateChannel): Long = when (channel) {
-        UpdateChannel.STABLE -> STABLE_CHECK_INTERVAL_MS
-        UpdateChannel.BETA -> BETA_CHECK_INTERVAL_MS
-    }
-
     fun dismissSheet() {
         val cur = _state.value
         if (cur is UpdateUiState.Available ||
             cur is UpdateUiState.ReadyToInstall ||
             cur is UpdateUiState.NeedsInstallPermission ||
-            cur is UpdateUiState.DowngradeBlocked ||
             cur is UpdateUiState.Error
         ) {
             _state.value = UpdateUiState.Idle
@@ -114,7 +109,6 @@ class GitHubReleaseUpdater(
 
     suspend fun checkForUpdates(
         repoSlug: String,
-        channel: UpdateChannel,
         skippedVersionCode: Long,
         cachedEtag: String,
         optionalPat: String,
@@ -135,8 +129,7 @@ class GitHubReleaseUpdater(
 
         val now = System.currentTimeMillis()
         if (!isManual) {
-            val interval = autoCheckIntervalMs(channel)
-            if (lastCheckMs > 0L && now - lastCheckMs < interval) {
+            if (lastCheckMs > 0L && now - lastCheckMs < CHECK_INTERVAL_MS) {
                 return
             }
             if (now < rateLimitBackoffUntilMs) {
@@ -158,64 +151,55 @@ class GitHubReleaseUpdater(
         }
 
         _state.value = UpdateUiState.Checking
-        trace("Checking $slug (${channel.label}, manual=$isManual, auth=${if (optionalPat.isNotBlank()) "pat" else "public"})")
+        trace("Checking $slug (manual=$isManual, auth=${if (optionalPat.isNotBlank()) "pat" else "public"})")
 
         withContext(Dispatchers.IO) {
             runCatching {
                 val client = buildPinnedClient(netStatus.upstreamNetwork)
-                val (manifests, newEtag, notModified) = when (channel) {
-                    UpdateChannel.STABLE -> fetchStableManifest(client, slug, optionalPat)
-                    UpdateChannel.BETA -> fetchBetaAndStableManifests(client, slug, cachedEtag, optionalPat)
-                }
+                val (manifest, newEtag, notModified) = fetchStableManifest(client, slug, cachedEtag, optionalPat)
 
                 onMetaUpdated(now, newEtag.ifBlank { cachedEtag })
 
                 if (notModified) {
                     trace("HTTP 304 Not Modified (ETag cache hit)")
-                    if (isManual) {
-                        _state.value = UpdateUiState.UpToDate("You're on the latest ${channel.label} ($currentVersionName).")
-                    } else {
-                        _state.value = UpdateUiState.Idle
-                    }
-                    return@runCatching
-                }
-
-                if (manifests.isEmpty()) {
-                    trace("No published ${channel.label} releases found")
                     _state.value = if (isManual) {
-                        UpdateUiState.UpToDate("No published ${channel.label} release found yet.")
+                        UpdateUiState.UpToDate("Up to date — Chowkidaar v$currentVersionName.")
                     } else {
                         UpdateUiState.Idle
                     }
                     return@runCatching
                 }
 
-                when (val sel = ReleaseChannelSelector.selectBest(
-                    manifests = manifests,
-                    selectedChannel = channel,
+                if (manifest == null) {
+                    trace("No published stable release found")
+                    _state.value = if (isManual) {
+                        UpdateUiState.UpToDate("No published Stable release found yet.")
+                    } else {
+                        UpdateUiState.Idle
+                    }
+                    return@runCatching
+                }
+
+                when (val sel = StableUpdateSelector.evaluate(
+                    manifest = manifest,
                     currentVersionCode = currentVersionCode,
                     currentVersionName = currentVersionName,
                     skippedVersionCode = skippedVersionCode,
                     ignoreSkipped = isManual
                 )) {
-                    is ReleaseChannelSelector.SelectionResult.Found -> {
+                    is StableUpdateSelector.SelectionResult.Found -> {
                         val enriched = sel.candidate.copy(isMeteredConnection = !netStatus.upstreamUnmetered)
-                        trace("Update available: v${enriched.versionName} (${enriched.channel.label}, code=${enriched.versionCode}, metered=${enriched.isMeteredConnection})")
+                        trace("Update available: v${enriched.versionName} (code=${enriched.versionCode}, metered=${enriched.isMeteredConnection})")
                         _state.value = UpdateUiState.Available(enriched)
                     }
-                    is ReleaseChannelSelector.SelectionResult.DowngradeBlocked -> {
-                        trace("Downgrade blocked on Stable: ${sel.message}")
-                        _state.value = UpdateUiState.DowngradeBlocked(sel.message)
-                    }
-                    ReleaseChannelSelector.SelectionResult.Skipped -> {
+                    StableUpdateSelector.SelectionResult.Skipped -> {
                         trace("Latest update matches skipped versionCode=$skippedVersionCode")
                         _state.value = UpdateUiState.Idle
                     }
-                    ReleaseChannelSelector.SelectionResult.UpToDate,
-                    ReleaseChannelSelector.SelectionResult.None -> {
+                    StableUpdateSelector.SelectionResult.UpToDate -> {
                         trace("Already up to date ($currentVersionName / code=$currentVersionCode)")
                         _state.value = if (isManual) {
-                            UpdateUiState.UpToDate("Up to date — MiCam v$currentVersionName (${channel.label}).")
+                            UpdateUiState.UpToDate("Up to date — Chowkidaar v$currentVersionName.")
                         } else {
                             UpdateUiState.Idle
                         }
@@ -233,7 +217,7 @@ class GitHubReleaseUpdater(
     }
 
     private data class FetchResult(
-        val manifests: List<UpdateManifest>,
+        val manifest: UpdateManifest?,
         val etag: String,
         val notModified: Boolean
     )
@@ -241,48 +225,35 @@ class GitHubReleaseUpdater(
     private fun fetchStableManifest(
         client: OkHttpClient,
         slug: String,
+        cachedEtag: String,
         pat: String
     ): FetchResult {
-        // For public repos, direct download avoids GitHub API rate limits completely.
+        // Public repos fetch update-stable.json directly without GitHub API rate limits.
         val directUrl = "https://github.com/$slug/releases/latest/download/update-stable.json"
         if (pat.isBlank()) {
-            val req = Request.Builder().url(directUrl).header("User-Agent", "MiCam-Updater/$currentVersionName").build()
-            client.newCall(req).execute().use { resp ->
+            val reqBuilder = Request.Builder()
+                .url(directUrl)
+                .header("User-Agent", "Chowkidaar-Updater/$currentVersionName")
+            if (cachedEtag.isNotBlank()) {
+                reqBuilder.header("If-None-Match", cachedEtag)
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 304) {
+                    return FetchResult(null, cachedEtag, true)
+                }
                 if (resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty()
                     val manifest = json.decodeFromString<UpdateManifest>(body)
-                    return FetchResult(listOf(manifest), "", false)
+                    return FetchResult(manifest, resp.header("ETag").orEmpty(), false)
                 }
                 if (resp.code == 404) {
-                    return FetchResult(emptyList(), "", false)
+                    return FetchResult(null, "", false)
                 }
             }
         }
 
-        // Fallback / PAT path via GitHub Releases API
+        // Optional PAT / private fork fallback via GitHub Releases API
         val apiUrl = "https://api.github.com/repos/$slug/releases/latest"
-        val req = Request.Builder()
-            .url(apiUrl)
-            .header("Accept", "application/vnd.github+json")
-            .withOptionalPat(pat)
-            .build()
-        client.newCall(req).execute().use { resp ->
-            handleRateLimitIfAny(resp.code, resp.header("Retry-After"), resp.header("X-RateLimit-Reset"))
-            if (resp.code == 404) return FetchResult(emptyList(), "", false)
-            if (!resp.isSuccessful) throw IllegalStateException("GitHub returned HTTP ${resp.code}")
-            val release = json.decodeFromString<GitHubReleaseDto>(resp.body?.string().orEmpty())
-            val manifest = releaseToManifest(client, release, pat)
-            return FetchResult(listOfNotNull(manifest), resp.header("ETag").orEmpty(), false)
-        }
-    }
-
-    private fun fetchBetaAndStableManifests(
-        client: OkHttpClient,
-        slug: String,
-        cachedEtag: String,
-        pat: String
-    ): FetchResult {
-        val apiUrl = "https://api.github.com/repos/$slug/releases?per_page=10"
         val reqBuilder = Request.Builder()
             .url(apiUrl)
             .header("Accept", "application/vnd.github+json")
@@ -292,17 +263,14 @@ class GitHubReleaseUpdater(
         }
         client.newCall(reqBuilder.build()).execute().use { resp ->
             if (resp.code == 304) {
-                return FetchResult(emptyList(), cachedEtag, true)
+                return FetchResult(null, cachedEtag, true)
             }
             handleRateLimitIfAny(resp.code, resp.header("Retry-After"), resp.header("X-RateLimit-Reset"))
-            if (resp.code == 404) return FetchResult(emptyList(), "", false)
+            if (resp.code == 404) return FetchResult(null, "", false)
             if (!resp.isSuccessful) throw IllegalStateException("GitHub returned HTTP ${resp.code}")
-
-            val etag = resp.header("ETag").orEmpty()
-            val releases = json.decodeFromString<List<GitHubReleaseDto>>(resp.body?.string().orEmpty())
-                .filter { !it.draft }
-            val manifests = releases.mapNotNull { releaseToManifest(client, it, pat) }
-            return FetchResult(manifests, etag, false)
+            val release = json.decodeFromString<GitHubReleaseDto>(resp.body?.string().orEmpty())
+            val manifest = releaseToManifest(client, release, pat)
+            return FetchResult(manifest, resp.header("ETag").orEmpty(), false)
         }
     }
 
@@ -311,11 +279,13 @@ class GitHubReleaseUpdater(
         release: GitHubReleaseDto,
         pat: String
     ): UpdateManifest? {
-        val manifestAsset = release.assets.firstOrNull {
-            it.name == "update-beta.json" || it.name == "update-stable.json"
-        }
+        val manifestAsset = release.assets.firstOrNull { it.name == "update-stable.json" }
         if (manifestAsset != null) {
-            val url = if (pat.isNotBlank() && manifestAsset.url.isNotBlank()) manifestAsset.url else manifestAsset.browserDownloadUrl
+            val url = if (pat.isNotBlank() && manifestAsset.url.isNotBlank()) {
+                manifestAsset.url
+            } else {
+                manifestAsset.browserDownloadUrl
+            }
             val req = Request.Builder()
                 .url(url)
                 .apply {
@@ -349,22 +319,15 @@ class GitHubReleaseUpdater(
         if (sha256.length != 64) return null
 
         val cleanVersion = release.tagName.removePrefix("v")
-        val bullets = release.body.lineSequence()
-            .map { it.trim().trimStart('-', '*', ' ') }
-            .filter { it.isNotEmpty() && !it.startsWith("---") }
-            .take(8)
-            .toList()
-
         return UpdateManifest(
-            channel = if (release.prerelease) "beta" else "stable",
             versionName = cleanVersion,
-            versionCode = currentVersionCode, // Cannot verify monotonicity without manifest
+            versionCode = 0L, // Triggers Semver comparison fallback
             apkName = apkAsset.name,
-            apkUrl = apkAsset.browserDownloadUrl,
-            sha256 = sha256,
             sizeBytes = apkAsset.size,
-            publishedAtIso = release.publishedAt,
-            changelog = bullets
+            sha256 = sha256,
+            publishedAt = release.publishedAt,
+            notes = release.body,
+            downloadUrl = apkAsset.browserDownloadUrl
         )
     }
 
@@ -395,7 +358,7 @@ class GitHubReleaseUpdater(
         }
 
         val safeName = candidate.apkName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .ifBlank { "MiCam-v${candidate.versionName}.apk" }
+            .ifBlank { "Chowkidaar-v${candidate.versionName}.apk" }
         val updatesDir = File(context.cacheDir, UPDATES_DIR).apply { mkdirs() }
         pruneCachedApks()
         val partFile = File(updatesDir, "$safeName.part")
@@ -408,7 +371,7 @@ class GitHubReleaseUpdater(
             val result = runCatching {
                 val client = buildPinnedClient(netStatus.upstreamNetwork, timeoutSec = 60L)
                 val req = Request.Builder()
-                    .url(candidate.apkUrl)
+                    .url(candidate.downloadUrl)
                     .withOptionalPat(optionalPat)
                     .build()
 
@@ -525,8 +488,7 @@ class GitHubReleaseUpdater(
 
     companion object {
         private const val UPDATES_DIR = "updates"
-        private const val STABLE_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L // 12h
-        private const val BETA_CHECK_INTERVAL_MS = 3L * 60L * 60L * 1000L    // 3h
+        const val CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L // 12h
         private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
         fun sanitizeRepoSlug(raw: String?): String? {

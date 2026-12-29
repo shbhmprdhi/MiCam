@@ -16,7 +16,7 @@ Before editing code:
    - Route all exported `.txt` traces/reports through fail-closed `core.logging.LogSanitizer`.
    - Never commit real secrets/PII or literal regex-matching fake tokens in unit tests (build fake tokens dynamically at runtime).
    - Never print raw secret values in responses or audit tables.
-   - Preserve dual-channel release compatibility (same `applicationId`, single signing key, monotonic `versionCode`).
+   - Preserve Stable release compatibility (same `applicationId`, single signing key, monotonic `versionCode`).
 
 Task for this session:
 <DESCRIBE YOUR TASK HERE>

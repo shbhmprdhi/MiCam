@@ -688,7 +688,6 @@ class MainActivity : ComponentActivity() {
                             onSetDecoderMode = viewModel::setDecoderMode,
                             updateState = updateState,
                             onUpdateRepoSlug = { slug -> viewModel.updateUpdaterSettings(repoSlug = slug) },
-                            onUpdateChannel = { ch -> viewModel.updateUpdaterSettings(channel = ch) },
                             onUpdateAutoCheck = { auto -> viewModel.updateUpdaterSettings(autoCheck = auto) },
                             onUpdatePat = { pat -> viewModel.updateUpdaterSettings(optionalPat = pat) },
                             onCheckForUpdates = { viewModel.checkForAppUpdates(isManual = true) },
@@ -697,7 +696,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // Dual-Channel In-App Updater opaque Material 3 bottom sheet
+                    // Stable In-App Updater opaque Material 3 bottom sheet
                     if (!isInPipMode) {
                         val updateState by viewModel.updateState.collectAsStateWithLifecycle()
                         com.example.core.updater.UpdateBottomSheet(

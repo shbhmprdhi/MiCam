@@ -14,128 +14,141 @@ class SemverAndUpdaterTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
-    fun semver_parsesAndComparesStableAndBeta() {
-        val beta1 = Semver.parseOrNull("v2026.12.28-beta.1")
-        val beta2 = Semver.parseOrNull("2026.12.28-beta.2")
-        val stable = Semver.parseOrNull("2026.12.28")
-        val newerStable = Semver.parseOrNull("2027.01.01")
+    fun semver_parsesAndComparesStableVersions() {
+        val v100 = Semver.parseOrNull("v1.0.0")
+        val v110 = Semver.parseOrNull("1.1.0")
+        val v120 = Semver.parseOrNull("1.2")
+        val v2026 = Semver.parseOrNull("2026.12.28")
+        val v2027 = Semver.parseOrNull("2027.01.01")
 
-        assertNotNull(beta1)
-        assertNotNull(beta2)
-        assertNotNull(stable)
-        assertNotNull(newerStable)
-        assertTrue(beta1!!.isPrerelease)
-        assertFalse(stable!!.isPrerelease)
+        assertNotNull(v100)
+        assertNotNull(v110)
+        assertNotNull(v120)
+        assertNotNull(v2026)
+        assertNotNull(v2027)
+        assertFalse(v100!!.isPrerelease)
 
-        assertTrue(beta1 < beta2!!)
-        assertTrue(beta2 < stable)
-        assertTrue(stable < newerStable!!)
+        assertTrue(v100 < v110!!)
+        assertTrue(v110 < v120!!)
+        assertTrue(v120 < v2026!!)
+        assertTrue(v2026 < v2027!!)
     }
 
     @Test
-    fun downgradeBlock_blocksOlderStableWhenOnNewerBeta() {
-        val blocked = Semver.isDowngradeBlocked(
-            currentVersionCode = 5000L,
-            currentVersionName = "2026.12.28-beta.5",
-            targetVersionCode = 4900L,
-            targetVersionName = "2026.12.20",
-            targetChannel = UpdateChannel.STABLE
-        )
-        assertTrue(blocked)
-
-        val allowedNewerStable = Semver.isDowngradeBlocked(
-            currentVersionCode = 5000L,
-            currentVersionName = "2026.12.28-beta.5",
-            targetVersionCode = 5100L,
-            targetVersionName = "2026.12.29",
-            targetChannel = UpdateChannel.STABLE
-        )
-        assertFalse(allowedNewerStable)
-    }
-
-    @Test
-    fun channelSelector_filtersAndPicksHighestVersionCodeOnBeta() {
-        val stableOld = UpdateManifest(
-            channel = "stable",
-            versionName = "1.1.0",
-            versionCode = 110L,
-            changelog = listOf("Stable fix")
-        )
-        val betaNew = UpdateManifest(
-            channel = "beta",
-            versionName = "2026.12.28-beta.3",
-            versionCode = 200L,
-            changelog = listOf("Beta feature")
-        )
-        val stableNewer = UpdateManifest(
-            channel = "stable",
+    fun stableSelector_gatesByVersionCodeWithSemverFallbackAndSkipReset() {
+        val manifest = UpdateManifest(
             versionName = "1.2.0",
-            versionCode = 250L,
-            changelog = listOf("Newer stable")
+            versionCode = 200L,
+            apkName = "Chowkidaar-v1.2.0.apk",
+            sizeBytes = 12_345_678L,
+            sha256 = "a".repeat(64),
+            publishedAt = "2026-12-29T10:00:00Z",
+            notes = "- Faster boot\n- Cleaner logs",
+            downloadUrl = "https://example.invalid/Chowkidaar-v1.2.0.apk"
         )
 
-        // On Stable channel: ignore betaNew (200), pick stableOld (110) if newer than current (100)
-        val stableSel = ReleaseChannelSelector.selectBest(
-            manifests = listOf(stableOld, betaNew),
-            selectedChannel = UpdateChannel.STABLE,
+        // Newer versionCode -> Found
+        val found = StableUpdateSelector.evaluate(
+            manifest = manifest,
             currentVersionCode = 100L,
-            currentVersionName = "1.0.0",
+            currentVersionName = "1.1.0",
             skippedVersionCode = 0L
         )
-        assertTrue(stableSel is ReleaseChannelSelector.SelectionResult.Found)
-        assertEquals("1.1.0", (stableSel as ReleaseChannelSelector.SelectionResult.Found).candidate.versionName)
+        assertTrue(found is StableUpdateSelector.SelectionResult.Found)
+        val candidate = (found as StableUpdateSelector.SelectionResult.Found).candidate
+        assertEquals("1.2.0", candidate.versionName)
+        assertEquals(listOf("Faster boot", "Cleaner logs"), candidate.changelog)
 
-        // On Beta channel: pick higher versionCode between beta (200) and stable (250) -> 250
-        val betaSel = ReleaseChannelSelector.selectBest(
-            manifests = listOf(stableOld, betaNew, stableNewer),
-            selectedChannel = UpdateChannel.BETA,
-            currentVersionCode = 190L,
-            currentVersionName = "2026.12.28-beta.2",
+        // Matching versionCode -> UpToDate
+        val same = StableUpdateSelector.evaluate(
+            manifest = manifest,
+            currentVersionCode = 200L,
+            currentVersionName = "1.2.0",
             skippedVersionCode = 0L
         )
-        assertTrue(betaSel is ReleaseChannelSelector.SelectionResult.Found)
-        assertEquals("1.2.0", (betaSel as ReleaseChannelSelector.SelectionResult.Found).candidate.versionName)
-        assertEquals(UpdateChannel.STABLE, betaSel.candidate.channel)
+        assertTrue(same is StableUpdateSelector.SelectionResult.UpToDate)
 
-        // On Stable channel when already on newer Beta (code 220 > 110): downgrade blocked
-        val blockedSel = ReleaseChannelSelector.selectBest(
-            manifests = listOf(stableOld, betaNew),
-            selectedChannel = UpdateChannel.STABLE,
-            currentVersionCode = 220L,
-            currentVersionName = "2026.12.28-beta.4",
+        // Older versionCode -> UpToDate (never downgrades)
+        val older = StableUpdateSelector.evaluate(
+            manifest = manifest,
+            currentVersionCode = 250L,
+            currentVersionName = "1.3.0",
             skippedVersionCode = 0L
         )
-        assertTrue(blockedSel is ReleaseChannelSelector.SelectionResult.DowngradeBlocked)
+        assertTrue(older is StableUpdateSelector.SelectionResult.UpToDate)
+
+        // Skipped on auto-check -> Skipped; manual/reset -> Found
+        val skipped = StableUpdateSelector.evaluate(
+            manifest = manifest,
+            currentVersionCode = 100L,
+            currentVersionName = "1.1.0",
+            skippedVersionCode = 200L,
+            ignoreSkipped = false
+        )
+        assertTrue(skipped is StableUpdateSelector.SelectionResult.Skipped)
+
+        val manualOverride = StableUpdateSelector.evaluate(
+            manifest = manifest,
+            currentVersionCode = 100L,
+            currentVersionName = "1.1.0",
+            skippedVersionCode = 200L,
+            ignoreSkipped = true
+        )
+        assertTrue(manualOverride is StableUpdateSelector.SelectionResult.Found)
+
+        // Missing versionCode (0L) falls back to semver comparison
+        val noCodeNewer = manifest.copy(versionCode = 0L, versionName = "1.3.0")
+        assertTrue(
+            StableUpdateSelector.evaluate(
+                manifest = noCodeNewer,
+                currentVersionCode = 100L,
+                currentVersionName = "1.2.0",
+                skippedVersionCode = 0L
+            ) is StableUpdateSelector.SelectionResult.Found
+        )
+        val noCodeOlder = manifest.copy(versionCode = 0L, versionName = "1.1.0")
+        assertTrue(
+            StableUpdateSelector.evaluate(
+                manifest = noCodeOlder,
+                currentVersionCode = 100L,
+                currentVersionName = "1.2.0",
+                skippedVersionCode = 0L
+            ) is StableUpdateSelector.SelectionResult.UpToDate
+        )
     }
 
     @Test
     fun updateManifestAndSha256Sums_parseCorrectly() {
         val sampleJson = """
             {
-              "channel": "beta",
-              "versionName": "2026.12.28-beta.7",
+              "versionName": "1.2.0",
               "versionCode": 9500,
-              "apkName": "MiCam-v2026.12.28-beta.7.apk",
-              "apkUrl": "https://example.invalid/MiCam.apk",
-              "sha256": "${"a".repeat(64)}",
+              "apkName": "Chowkidaar-v1.2.0.apk",
               "sizeBytes": 18874368,
-              "publishedAtIso": "2026-12-28T12:00:00Z",
-              "changelog": ["Fix 90Hz scroll", "Add dual updater"]
+              "sha256": "${"a".repeat(64)}",
+              "publishedAt": "2026-12-29T12:00:00Z",
+              "notes": "- Fix 90Hz scroll\n- Simplify updater",
+              "downloadUrl": "https://example.invalid/Chowkidaar-v1.2.0.apk"
             }
         """.trimIndent()
         val parsed = json.decodeFromString<UpdateManifest>(sampleJson)
-        assertEquals("beta", parsed.channel)
+        assertEquals("1.2.0", parsed.versionName)
         assertEquals(9500L, parsed.versionCode)
-        assertEquals(2, parsed.changelog.size)
+        assertEquals("Chowkidaar-v1.2.0.apk", parsed.apkName)
+        assertEquals(18874368L, parsed.sizeBytes)
+        assertEquals("2026-12-29T12:00:00Z", parsed.publishedAt)
+        assertEquals("https://example.invalid/Chowkidaar-v1.2.0.apk", parsed.downloadUrl)
+        assertEquals(2, StableUpdateSelector.notesToBullets(parsed.notes).size)
 
         val shaA = "a".repeat(64)
         val shaB = "b".repeat(64)
         val sumsText = """
-            $shaA  MiCam-other.apk
-            $shaB  MiCam-v2026.12.28-beta.7.apk
+            $shaA  Chowkidaar-other.apk
+            $shaB  Chowkidaar-v1.2.0.apk
         """.trimIndent()
-        assertEquals(shaB, Sha256SumsParser.parse(sumsText, "MiCam-v2026.12.28-beta.7.apk"))
-        assertNull(Sha256SumsParser.parse("invalid-checksum", "MiCam.apk"))
+        assertEquals(shaB, Sha256SumsParser.parse(sumsText, "Chowkidaar-v1.2.0.apk"))
+        assertNull(Sha256SumsParser.parse(sumsText, "Chowkidaar-missing.apk"))
+        assertNull(Sha256SumsParser.parse("invalid-checksum", "Chowkidaar.apk"))
     }
 
     @Test

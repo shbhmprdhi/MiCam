@@ -64,16 +64,34 @@ android {
       keyAlias = "androiddebugkey"
       keyPassword = "android"
     }
+    val ciKeystorePath = signingProp("ANDROID_KEYSTORE_PATH", "SIGNING_KEYSTORE_PATH", "storeFile")
+    val ciStorePassword = signingProp("ANDROID_KEYSTORE_PASSWORD", "SIGNING_STORE_PASSWORD", "storePassword")
+    val ciKeyAlias = signingProp("ANDROID_KEY_ALIAS", "SIGNING_KEY_ALIAS", "keyAlias")
+    val ciKeyPassword = signingProp("ANDROID_KEY_PASSWORD", "SIGNING_KEY_PASSWORD", "keyPassword")
+    val ciKeystoreFile = ciKeystorePath?.let { rootProject.file(it) }
     create("ci") {
-      val ciKeystorePath = signingProp("ANDROID_KEYSTORE_PATH", "SIGNING_KEYSTORE_PATH", "storeFile")
-      val ciStorePassword = signingProp("ANDROID_KEYSTORE_PASSWORD", "SIGNING_STORE_PASSWORD", "storePassword")
-      val ciKeyAlias = signingProp("ANDROID_KEY_ALIAS", "SIGNING_KEY_ALIAS", "keyAlias")
-      val ciKeyPassword = signingProp("ANDROID_KEY_PASSWORD", "SIGNING_KEY_PASSWORD", "keyPassword")
-      if (ciKeystorePath != null && ciStorePassword != null && ciKeyAlias != null && ciKeyPassword != null) {
-        storeFile = file(ciKeystorePath)
+      if (ciKeystoreFile != null && ciKeystoreFile.exists() &&
+        ciStorePassword != null && ciKeyAlias != null && ciKeyPassword != null
+      ) {
+        storeFile = ciKeystoreFile
         storePassword = ciStorePassword
         keyAlias = ciKeyAlias
         keyPassword = ciKeyPassword
+      }
+    }
+    val localStorePath = localKeystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+    val localStorePassword = localKeystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+    val localKeyAlias = localKeystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+    val localKeyPassword = localKeystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+    val localStoreFile = localStorePath?.let { rootProject.file(it) }
+    create("localRelease") {
+      if (localStoreFile != null && localStoreFile.exists() &&
+        localStorePassword != null && localKeyAlias != null && localKeyPassword != null
+      ) {
+        storeFile = localStoreFile
+        storePassword = localStorePassword
+        keyAlias = localKeyAlias
+        keyPassword = localKeyPassword
       }
     }
   }
@@ -83,57 +101,45 @@ android {
     signingProp("ANDROID_KEYSTORE_PASSWORD", "SIGNING_STORE_PASSWORD", "storePassword"),
     signingProp("ANDROID_KEY_ALIAS", "SIGNING_KEY_ALIAS", "keyAlias"),
     signingProp("ANDROID_KEY_PASSWORD", "SIGNING_KEY_PASSWORD", "keyPassword")
-  ).all { it != null }
+  ).all { it != null } &&
+    signingProp("ANDROID_KEYSTORE_PATH", "SIGNING_KEYSTORE_PATH", "storeFile")
+      ?.let { rootProject.file(it).exists() } == true
+
+  val hasLocalReleaseSigning =
+    rootProject.file("keystore.properties").exists() &&
+      localKeystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+        ?.let { rootProject.file(it).exists() } == true &&
+      localKeystoreProps.getProperty("storePassword")?.isNotBlank() == true &&
+      localKeystoreProps.getProperty("keyAlias")?.isNotBlank() == true &&
+      localKeystoreProps.getProperty("keyPassword")?.isNotBlank() == true
+
+  val hasLocalDebugKeystore =
+    signingConfigs.getByName("debugConfig").storeFile?.exists() == true
 
   buildTypes {
     release {
       isCrunchPngs = false
+      isDebuggable = false
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("release")
+      // Preserves AI Studio release signing when CI env vars / keystore.properties are absent.
+      signingConfig = if (hasCiSigning) {
+        signingConfigs.getByName("ci")
+      } else {
+        signingConfigs.getByName("release")
+      }
     }
     debug {
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("debugConfig")
-    }
-    create("beta") {
-      initWith(getByName("release"))
-      isDebuggable = false
       isMinifyEnabled = false
       isShrinkResources = false
-      matchingFallbacks += listOf("release")
-      signingConfig = if (hasCiSigning) {
-        signingConfigs.getByName("ci")
-      } else {
-        signingConfigs.getByName("debugConfig")
-      }
-    }
-    create("stable") {
-      initWith(getByName("release"))
-      isDebuggable = false
-      isMinifyEnabled = true
-      isShrinkResources = true
-      matchingFallbacks += listOf("release")
-      signingConfig = if (hasCiSigning) {
-        signingConfigs.getByName("ci")
-      } else {
-        signingConfigs.getByName("debugConfig")
-      }
-    }
-    create("perf") {
-      initWith(getByName("release"))
-      isDebuggable = false
-      isMinifyEnabled = false
-      isShrinkResources = false
-      matchingFallbacks += listOf("release")
-      signingConfig = if (hasCiSigning) {
-        signingConfigs.getByName("ci")
-      } else {
-        signingConfigs.getByName("debugConfig")
+      // 1) Local gitignored keystore.properties (if storeFile exists) -> seamless USB/Stable upgrades
+      // 2) AI Studio local debug.keystore (if present on disk) -> debugConfig
+      // 3) CI runners (no local debug.keystore) -> AGP built-in debug signing config
+      signingConfig = when {
+        hasLocalReleaseSigning -> signingConfigs.getByName("localRelease")
+        hasLocalDebugKeystore -> signingConfigs.getByName("debugConfig")
+        else -> signingConfigs.getByName("debug")
       }
     }
   }

@@ -1529,14 +1529,13 @@ class MiCamViewModel(
         )
     }
 
-    // ---- Dual-Channel In-App Updater ----
+    // ---- Stable In-App Updater ----
     val updateState: StateFlow<com.example.core.updater.UpdateUiState> by lazy {
         repository.releaseUpdater?.state ?: MutableStateFlow(com.example.core.updater.UpdateUiState.Idle)
     }
 
     fun updateUpdaterSettings(
         repoSlug: String? = null,
-        channel: com.example.core.updater.UpdateChannel? = null,
         autoCheck: Boolean? = null,
         optionalPat: String? = null
     ) {
@@ -1544,7 +1543,6 @@ class MiCamViewModel(
             repository.updatePreferences { p ->
                 p.copy(
                     updaterRepoSlug = repoSlug?.trim() ?: p.updaterRepoSlug,
-                    updaterChannel = channel?.name ?: p.updaterChannel,
                     updaterAutoCheck = autoCheck ?: p.updaterAutoCheck,
                     updaterPat = optionalPat?.trim() ?: p.updaterPat,
                     updaterEtag = if (repoSlug != null && repoSlug.trim() != p.updaterRepoSlug) "" else p.updaterEtag
@@ -1559,7 +1557,6 @@ class MiCamViewModel(
             val prefs = repository.currentPrefsSnapshot()
             updater.checkForUpdates(
                 repoSlug = prefs.updaterRepoSlug,
-                channel = com.example.core.updater.UpdateChannel.fromStored(prefs.updaterChannel),
                 skippedVersionCode = prefs.updaterSkippedVersionCode,
                 cachedEtag = prefs.updaterEtag,
                 optionalPat = prefs.updaterPat,

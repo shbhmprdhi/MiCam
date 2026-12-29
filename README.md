@@ -13,6 +13,7 @@ Offline-WLAN-first Android companion for Xiaomi `chuangmi.camera.029b06` (MJSXJ1
 ./gradlew testDebugUnitTest
 ./gradlew assembleDebug
 ```
+Small/beta testing runs via local USB `debug` installs; signed R8-optimised Stable releases publish from GitHub Actions on `v*` tags or manual dispatch (and auto-update via `update-stable.json`).
 See `AGENTS.md`, `docs/ARCHITECTURE.md`, and `docs/PRIVACY_AND_REDACTION.md` for full contributor and AI onboarding instructions.
 
 ## Privacy & Security

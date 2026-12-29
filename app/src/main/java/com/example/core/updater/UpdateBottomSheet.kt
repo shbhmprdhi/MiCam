@@ -62,7 +62,6 @@ fun UpdateBottomSheet(
         state is UpdateUiState.Downloading ||
         state is UpdateUiState.ReadyToInstall ||
         state is UpdateUiState.NeedsInstallPermission ||
-        state is UpdateUiState.DowngradeBlocked ||
         state is UpdateUiState.Error
 
     if (!showSheet) return
@@ -220,7 +219,7 @@ fun UpdateBottomSheet(
                     ) {
                         Icon(Icons.Rounded.Security, null, tint = colors.amber, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "Allow \"Install unknown apps\" for MiCam to finish updating.",
+                            text = "Allow \"Install unknown apps\" for Chowkidaar to finish updating.",
                             color = colors.textPrimary,
                             fontFamily = SansFontFamily,
                             fontSize = 13.sp
@@ -246,25 +245,6 @@ fun UpdateBottomSheet(
                         ) {
                             Text("Open Settings", fontFamily = SansFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                    }
-                }
-
-                is UpdateUiState.DowngradeBlocked -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Rounded.WarningAmber, null, tint = colors.amber, modifier = Modifier.size(22.dp))
-                        Text(
-                            text = state.message,
-                            color = colors.textPrimary,
-                            fontFamily = SansFontFamily,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Button(onClick = onDismiss) { Text("OK") }
                     }
                 }
 
@@ -302,7 +282,7 @@ private fun UpdateHeader(c: UpdateCandidate) {
     ) {
         Image(
             painter = painterResource(id = R.drawable.ic_micam_camera),
-            contentDescription = "MiCam app icon",
+            contentDescription = "Chowkidaar app icon",
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(12.dp))
@@ -311,7 +291,7 @@ private fun UpdateHeader(c: UpdateCandidate) {
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "MiCam v${c.versionName} · ${c.channel.label} · $sizeMb",
+                text = "Chowkidaar v${c.versionName} · $sizeMb",
                 color = colors.textPrimary,
                 fontFamily = SansFontFamily,
                 fontSize = 16.sp,

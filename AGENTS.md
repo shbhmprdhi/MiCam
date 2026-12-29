@@ -19,14 +19,14 @@
   - Phase 1: Opens on `dual_360p_ready`, `3.0s` safety timeout, or `user_tab_tap`. Room, Telegram Vault, MediaPipe, Gemini, WorkManager (`Configuration.Provider`), RDT, and Updater are strictly gated behind `BootGate.awaitPhase1()`.
 - **Media Pipeline:** Single-threaded HEVC `MediaCodec` actor (`HevcDecoderLadder`) with strict `IDR_QUEUE` gate (`VPS/SPS/PPS + IDR`). Live Opus (`codec=1032`) `AudioTrack` stays deferred until Unmute.
 - **Widgets & PiP:** Material You XML `RemoteViews(Map<SizeF, RemoteViews>)` (`1×1` → `4×3+`), `WidgetLiveFeedService` (`connectedDevice` FGS, `RGB_565` ~1.5 fps), standalone `QuickPipActivity`.
-- **Dual-Channel Updater (`core.updater`):** Public-repo-friendly (no PAT required) fetching `update-stable.json` / `releases?per_page=10` with ETag caching, SHA-256 verification, and downgrade protection.
+- **Stable Updater (`core.updater`):** Public-repo-friendly (no PAT required) fetching `releases/latest/download/update-stable.json` with ETag caching and SHA-256 verification. Small/beta testing uses local USB `debug` installs.
 - **Privacy (`core.logging.LogSanitizer`):** Fail-closed deterministic alias redaction for all `.txt` exports.
 
 ## 4. Build & Verification Commands
 ```bash
 ./gradlew testDebugUnitTest
 ./gradlew assembleDebug
-./gradlew assembleBeta -PabiFilter=arm64-v8a
+./gradlew assembleRelease
 ```
 
 ## 5. Privacy Rule for AI Sessions
