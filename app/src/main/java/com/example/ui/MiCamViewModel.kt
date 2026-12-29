@@ -343,7 +343,8 @@ class MiCamViewModel(
         val feedScreens = setOf("Home", "CameraControl", "QuickView2K", "Watch")
         val wasFeed = prev in feedScreens
         val isFeed = screenTag in feedScreens
-        val watchActive = repository.surveillanceEngine?.status?.value?.isRunning == true
+        val watchActive = repository.surveillanceEngineIfInitialized()?.status?.value?.isRunning == true ||
+            repository.surveillanceActiveFlow.value
         if (wasFeed && !isFeed && screenTag != "Onboarding") {
             if ((screenTag == "Labs" && _labsUiState.value.isRunning) || watchActive) {
                 return
@@ -1169,11 +1170,16 @@ class MiCamViewModel(
 
     // ---- Home Surveillance & Free-Tier Gemini Flows & Actions ----
 
+    val surveillanceActiveFlow: StateFlow<Boolean> = repository.surveillanceActiveFlow
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val surveillanceStatus: StateFlow<com.example.feature.surveillance.SurveillanceEngineStatus> by lazy {
-        com.example.core.data.BootGate.isOpenFlow
-            .flatMapLatest { open ->
-                if (!open) {
+        kotlinx.coroutines.flow.combine(
+            com.example.core.data.BootGate.isOpenFlow,
+            repository.surveillanceActiveFlow
+        ) { open, active -> open || active }
+            .flatMapLatest { allowed ->
+                if (!allowed) {
                     flowOf(com.example.feature.surveillance.SurveillanceEngineStatus())
                 } else {
                     repository.surveillanceEngine?.status
@@ -1232,12 +1238,14 @@ class MiCamViewModel(
 
     fun startSurveillanceWatch() {
         val ctx = repository.appContext ?: return
+        repository.updateSurveillanceActive(true)
         ensureSecondaryFeaturesInitialized()
         com.example.feature.surveillance.SurveillanceForegroundService.start(ctx)
     }
 
     fun stopSurveillanceWatch() {
         val ctx = repository.appContext ?: return
+        repository.updateSurveillanceActive(false)
         com.example.feature.surveillance.SurveillanceForegroundService.stop(ctx)
     }
 

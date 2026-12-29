@@ -498,6 +498,9 @@ class Cs2MissClient(
         onPtzTick(angle, elevation, ret)
     }
 
+    val activeTransportLabel: String
+        get() = conn?.protocolLabel ?: "UNKNOWN"
+
     fun sendMuted(muted: Boolean) {
         val actionLabel = if (muted) "Mute audio" else "Unmute audio"
         if (!authVerified.get()) {
@@ -505,23 +508,40 @@ class Cs2MissClient(
             return
         }
         scope.launch(Dispatchers.IO) {
-            val startedMs = System.currentTimeMillis()
-            val op = if (muted) MissCommands.CMD_AUDIO_STOP else MissCommands.CMD_AUDIO_START
-            runCatching { sendCommand(op, "", expectedOp = 0) }
-                .onSuccess {
-                    val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-                    ConnectionTraceLog.info(TraceTag.MISS, "$cameraName: TX 0x${op.toString(16).uppercase()} audio=${if (muted) "mute" else "unmute"}")
-                    if (muted) {
-                        ConnectionTraceLog.verifyOk(cameraName, actionLabel, "TX 0x${op.toString(16).uppercase()} sent", elapsed)
-                    }
-                    // For unmute, LiveOpusAudioPlayer emits VERIFIED only once non-zero PCM bytes decode.
-                }
-                .onFailure {
-                    val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-                    ConnectionTraceLog.warn(TraceTag.MISS, "$cameraName: audio toggle error: ${it.message}")
-                    ConnectionTraceLog.verifyFail(cameraName, actionLabel, it.message ?: "send error", elapsed)
-                }
+            sendMutedBlocking(muted)
         }
+    }
+
+    suspend fun sendMutedAwait(muted: Boolean): Boolean {
+        val actionLabel = if (muted) "Mute audio" else "Unmute audio"
+        if (!authVerified.get()) {
+            ConnectionTraceLog.verifyFail(cameraName, actionLabel, "not authenticated", 0L)
+            return false
+        }
+        return withContext(Dispatchers.IO) {
+            sendMutedBlocking(muted)
+        }
+    }
+
+    private fun sendMutedBlocking(muted: Boolean): Boolean {
+        val actionLabel = if (muted) "Mute audio" else "Unmute audio"
+        val startedMs = System.currentTimeMillis()
+        val op = if (muted) MissCommands.CMD_AUDIO_STOP else MissCommands.CMD_AUDIO_START
+        return runCatching { sendCommand(op, "", expectedOp = 0) }
+            .onSuccess {
+                val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                ConnectionTraceLog.info(TraceTag.MISS, "$cameraName: TX 0x${op.toString(16).uppercase()} audio=${if (muted) "mute" else "unmute"}")
+                if (muted) {
+                    ConnectionTraceLog.verifyOk(cameraName, actionLabel, "TX 0x${op.toString(16).uppercase()} sent", elapsed)
+                }
+                // For unmute, LiveOpusAudioPlayer emits VERIFIED only once non-zero PCM bytes decode.
+            }
+            .onFailure {
+                val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                ConnectionTraceLog.warn(TraceTag.MISS, "$cameraName: audio toggle error: ${it.message}")
+                ConnectionTraceLog.verifyFail(cameraName, actionLabel, it.message ?: "send error", elapsed)
+            }
+            .isSuccess
     }
 
     fun startSpeakerSession(): Boolean {
@@ -622,7 +642,6 @@ class Cs2MissClient(
         }
         if (alawFrame160.isEmpty() || alawFrame160.size > 2048) return "invalid frame size (${alawFrame160.size}B)"
         return try {
-            c.setSoTimeout(2000)
             val sealed = MissCrypto.seal(alawFrame160, key)
             val tsMs = speakerTimestampMs.getAndAdd(20L)
             val seq = speakerSeq.getAndIncrement()
@@ -1319,9 +1338,7 @@ class Cs2MissClient(
             }
             try {
                 val sealed = MissWireCodec.sealCommandBody(op, bodyJson.toByteArray(Charsets.UTF_8), key)
-                c.setSoTimeout(4000)
                 c.writeCommand(MissWireCodec.CMD_ENCRYPTED_WRAPPER, sealed)
-                c.setSoTimeout(0)
                 if (future != null) {
                     return future.get(4, TimeUnit.SECONDS)
                 }

@@ -56,7 +56,10 @@ class SurveillanceForegroundService : Service() {
         }
 
         acquireWakeLock()
-        (application as? MiCamApp)?.repository?.surveillanceEngine?.startMonitoring()
+        (application as? MiCamApp)?.repository?.let { repo ->
+            repo.updateSurveillanceActive(true)
+            repo.surveillanceEngine?.startMonitoring()
+        }
         return START_NOT_STICKY
     }
 
@@ -70,7 +73,10 @@ class SurveillanceForegroundService : Service() {
             this,
             com.example.core.background.BackgroundActivityCoordinator.Module.SURVEILLANCE_WATCH
         )
-        (application as? MiCamApp)?.repository?.surveillanceEngine?.stopMonitoring()
+        (application as? MiCamApp)?.repository?.let { repo ->
+            repo.updateSurveillanceActive(false)
+            repo.surveillanceEngineIfInitialized()?.stopMonitoring()
+        }
         releaseWakeLock()
         super.onDestroy()
     }
@@ -82,7 +88,10 @@ class SurveillanceForegroundService : Service() {
             this,
             com.example.core.background.BackgroundActivityCoordinator.Module.SURVEILLANCE_WATCH
         )
-        (application as? MiCamApp)?.repository?.surveillanceEngine?.stopMonitoring()
+        (application as? MiCamApp)?.repository?.let { repo ->
+            repo.updateSurveillanceActive(false)
+            repo.surveillanceEngineIfInitialized()?.stopMonitoring()
+        }
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

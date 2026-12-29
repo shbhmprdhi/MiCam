@@ -124,14 +124,42 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build and verify chowkidaar-context.txt in RUNNER_TEMP
+      - name: Build and verify 4 split context bundles in RUNNER_TEMP
         shell: bash
-        run: bash .github/scripts/build_context_bundle.sh "${RUNNER_TEMP}/chowkidaar-context.txt"
+        run: bash .github/scripts/build_context_bundle.sh --split "${RUNNER_TEMP}"
 
-      - name: Upload chowkidaar-context.txt artifact
+      - name: Upload ctx-01-protocol-stream.txt artifact
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/chowkidaar-context.txt
+          name: ctx-01-protocol-stream.txt
+          path: ${{ runner.temp }}/ctx-01-protocol-stream.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-02-ui.txt artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-02-ui.txt
+          path: ${{ runner.temp }}/ctx-02-ui.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-03-data-features.txt artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-03-data-features.txt
+          path: ${{ runner.temp }}/ctx-03-data-features.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ctx-04-config-docs-tests.txt artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctx-04-config-docs-tests.txt
+          path: ${{ runner.temp }}/ctx-04-config-docs-tests.txt
           archive: false
           retention-days: 7
           if-no-files-found: error

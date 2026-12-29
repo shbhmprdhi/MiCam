@@ -1,15 +1,18 @@
 package com.example.core.stream
 
+import com.example.core.protocol.MissCommands
 import com.example.core.protocol.MissWireCodec
 import com.example.core.protocol.formatTitleCaseCameraName
 import com.example.feature.timeline.TimelineFormatters
 import com.example.feature.timeline.TimelineSourceTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 class StreamEngineAndAlarmTest {
@@ -93,15 +96,106 @@ class StreamEngineAndAlarmTest {
         val seq = 42
         val header = MissWireCodec.buildAudioTxHeader(
             sealedPayloadLen = 188,
-            codec = 1024,
+            codec = MissCommands.CODEC_ALAW_8K,
             timestampMs = ts,
             seq = seq
         )
         val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
         assertEquals(188, bb.getInt(0))
+        assertEquals(MissCommands.CODEC_ALAW_8K, bb.getInt(4))
         assertEquals(ts.toInt(), bb.getInt(8))
         assertEquals(seq, bb.getInt(12))
         assertEquals(ts, bb.getLong(16))
+    }
+
+    @Test
+    fun audioFramePacer_steadyCadence_reportsZeroLateFramesAndNoClamps() {
+        val intervalNs = 20_000_000L
+        var clockNs = 1_000_000_000L
+        val sendTimes = mutableListOf<Long>()
+        val stats = AudioFramePacer.runPacedFramesBlocking(
+            totalFrames = 50,
+            intervalNs = intervalNs,
+            nanoTime = { clockNs },
+            parkNanos = { sleepNs -> clockNs += sleepNs },
+            sendFrame = {
+                sendTimes.add(clockNs)
+                clockNs += 1_000_000L // 1 ms encode/write overhead
+                null
+            }
+        )
+        assertNull(stats.error)
+        assertEquals(50, stats.sentPkts)
+        assertEquals(50, stats.totalPkts)
+        assertEquals(0, stats.lateFrames)
+        assertEquals(0, stats.clampedStalls)
+        assertEquals(20.0, stats.avgGapMs, 0.01)
+        assertEquals(20.0, stats.maxGapMs, 0.01)
+        assertEquals(50, sendTimes.size)
+        for (i in 1 until sendTimes.size) {
+            assertEquals(intervalNs, sendTimes[i] - sendTimes[i - 1])
+        }
+    }
+
+    @Test
+    fun audioFramePacer_clampsDeadlineAfterStall_preventingBurstFlood() {
+        val intervalNs = 20_000_000L
+        var clockNs = 0L
+        val sendTimes = mutableListOf<Long>()
+        val stats = AudioFramePacer.runPacedFramesBlocking(
+            totalFrames = 8,
+            intervalNs = intervalNs,
+            nanoTime = { clockNs },
+            parkNanos = { sleepNs -> clockNs += sleepNs },
+            sendFrame = { idx ->
+                sendTimes.add(clockNs)
+                // Simulate a 100 ms stall while transmitting frame #2
+                clockNs += if (idx == 2) 100_000_000L else 500_000L
+                null
+            }
+        )
+        assertNull(stats.error)
+        assertEquals(8, stats.sentPkts)
+        assertEquals(1, stats.clampedStalls)
+        assertEquals(1, stats.lateFrames)
+        assertTrue("maxGapMs should reflect the 100 ms stall", stats.maxGapMs >= 99.0)
+        // Crucially, every consecutive pair after the stall must stay >= 20 ms apart (zero burst flood)
+        for (i in 1 until sendTimes.size) {
+            val gap = sendTimes[i] - sendTimes[i - 1]
+            assertTrue("Frame $i burst too close to previous frame: ${gap / 1_000_000.0} ms", gap >= intervalNs)
+        }
+    }
+
+    @Test
+    fun audioFramePacer_stopsPromptlyWhenCancelled() {
+        val cancelled = AtomicBoolean(false)
+        var clockNs = 0L
+        val stats = AudioFramePacer.runPacedFramesBlocking(
+            totalFrames = 50,
+            cancelled = cancelled,
+            nanoTime = { clockNs },
+            parkNanos = { sleepNs -> clockNs += sleepNs },
+            sendFrame = { idx ->
+                if (idx == 4) cancelled.set(true)
+                null
+            }
+        )
+        assertEquals("cancelled", stats.error)
+        assertEquals(5, stats.sentPkts)
+    }
+
+    @Test
+    fun computeNextDeadlineNs_allowsSingleBriefCatchup_clampsBeyondOneInterval() {
+        val intervalNs = 20_000_000L
+        // 5 ms past ideal next (25 ms vs 20 ms): allowed single catch-up (not clamped)
+        val slightLate = AudioFramePacer.computeNextDeadlineNs(prevDeadlineNs = 0L, nowNs = 25_000_000L, intervalNs = intervalNs)
+        assertFalse(slightLate.clamped)
+        assertEquals(20_000_000L, slightLate.nextDeadlineNs)
+
+        // 30 ms past ideal next (50 ms vs 20 ms): clamped forward to now + 20 ms = 70 ms
+        val stall = AudioFramePacer.computeNextDeadlineNs(prevDeadlineNs = 0L, nowNs = 50_000_000L, intervalNs = intervalNs)
+        assertTrue(stall.clamped)
+        assertEquals(70_000_000L, stall.nextDeadlineNs)
     }
 
     @Test

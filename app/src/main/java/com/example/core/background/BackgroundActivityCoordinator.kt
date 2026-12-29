@@ -161,7 +161,10 @@ object BackgroundActivityCoordinator {
         runCatching {
             appContext.stopService(Intent(appContext, SurveillanceForegroundService::class.java))
         }
-        runCatching { app?.repository?.surveillanceEngine?.stopMonitoring() }
+        runCatching {
+            app?.repository?.updateSurveillanceActive(false)
+            app?.repository?.surveillanceEngineIfInitialized()?.stopMonitoring()
+        }
 
         // 4. Clean incomplete .part files (preserving completed uploaded ledger rows) + stop streams/CS2 sockets
         cleanupScope.launch {

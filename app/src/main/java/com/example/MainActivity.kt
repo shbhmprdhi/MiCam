@@ -263,20 +263,23 @@ class MainActivity : ComponentActivity() {
                         composable<HomeRoute> {
                             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                             val homeSnapshotPaths by viewModel.homeSnapshotPaths.collectAsStateWithLifecycle()
-                            val survStatusFlow = remember(viewModel) {
-                                viewModel.surveillanceStatus
-                                    .map { Triple(it.isRunning, it.lastAlertCameraId, it.lastAlertCaption) }
-                                    .distinctUntilChanged()
+                            val watchIsRunning by viewModel.surveillanceActiveFlow.collectAsStateWithLifecycle()
+                            val bootGateOpen by com.example.core.data.BootGate.isOpenFlow.collectAsStateWithLifecycle()
+                            val lastAlertPair by if (bootGateOpen) {
+                                remember(viewModel) {
+                                    viewModel.surveillanceStatus
+                                        .map { Pair(it.lastAlertCameraId, it.lastAlertCaption) }
+                                        .distinctUntilChanged()
+                                }.collectAsStateWithLifecycle(initialValue = Pair(null, null))
+                            } else {
+                                remember { androidx.compose.runtime.mutableStateOf<Pair<String?, String?>>(Pair(null, null)) }
                             }
-                            val watchChip by survStatusFlow.collectAsStateWithLifecycle(
-                                initialValue = Triple(false, null, null)
-                            )
                             HomeScreen(
                                 cameras = uiState.cameras,
                                 snapshotPaths = homeSnapshotPaths,
-                                watchIsRunning = watchChip.first,
-                                lastAlertCameraId = watchChip.second,
-                                lastAlertCaption = watchChip.third,
+                                watchIsRunning = watchIsRunning,
+                                lastAlertCameraId = lastAlertPair.first,
+                                lastAlertCaption = lastAlertPair.second,
                                 getDecoderLadder = viewModel::getDecoderLadder,
                                 onRegisterTextureView = viewModel::registerTextureView,
                                 onEnsureSdOnly = viewModel::ensureHomeSdOnly,
@@ -293,7 +296,7 @@ class MainActivity : ComponentActivity() {
                                     navController.navigate(CameraControlRoute(camId, initialTab = 1))
                                 },
                                 onToggleWatch = {
-                                    if (watchChip.first) viewModel.stopSurveillanceWatch()
+                                    if (watchIsRunning) viewModel.stopSurveillanceWatch()
                                     else viewModel.startSurveillanceWatch()
                                 },
                                 onOpenTrace = viewModel::openTraceSheet,

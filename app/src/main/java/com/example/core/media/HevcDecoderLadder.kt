@@ -545,13 +545,13 @@ class HevcDecoderLadder(
 
     private fun handleFeedFrame(frame: ByteArray, ptsUs: Long, isIdr: Boolean) {
         val now = System.currentTimeMillis()
-        bitrateSamples.addLast(now to frame.size)
         val extractRes = extractAndCacheHeaders(frame)
         if (extractRes.hasIncompatibleSps) {
             droppedFramesCount++
             greenGuardDropCount++
             return
         }
+        bitrateSamples.addLast(now to frame.size)
         val frameDims = extractRes.frameSpsDims
         val existingCodec = codec
         if (existingCodec != null && frameDims != null &&

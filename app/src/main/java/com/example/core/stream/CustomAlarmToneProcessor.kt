@@ -102,12 +102,14 @@ object CustomAlarmToneProcessor {
                     resampled[i] = sample.toInt().coerceIn(-32768, 32767).toShort()
                 }
 
-                // 3. Normalize + hard-limit peaks safely to 75% (-2.5 dBFS) + 20ms fade-in/out
-                val safePcm = AlarmAndToneSynthesizer.normalizeAndLimitPcm16(resampled)
+                // 3. Align cleanly to a multiple of 160 samples (20 ms) BEFORE fade-in/out
+                // so no extra silent zero-pad tail sits at loop boundaries.
+                val minAlignedSamples = ((MIN_DURATION_SEC * TARGET_RATE).toInt() / 160) * 160
+                val alignedLen = ((resampled.size / 160) * 160).coerceAtLeast(minAlignedSamples)
+                val alignedSrc = if (alignedLen == resampled.size) resampled else resampled.copyOf(alignedLen)
 
-                // 4. Pad cleanly to a multiple of 160 samples (20 ms) and encode to G.711 A-law (PCMA8)
-                val alignedLen = ((safePcm.size + 159) / 160) * 160
-                val aligned = if (alignedLen == safePcm.size) safePcm else safePcm.copyOf(alignedLen)
+                // 4. Normalize + hard-limit peaks safely to 75% (-2.5 dBFS) + 20ms fade-in/out, then encode PCMA8
+                val aligned = AlarmAndToneSynthesizer.normalizeAndLimitPcm16(alignedSrc)
                 val pcmaBytes = PureKotlinCodecs.encodePcm16ToAlaw(aligned)
 
                 val outFile = getCachedToneFile(context).apply { parentFile?.mkdirs() }

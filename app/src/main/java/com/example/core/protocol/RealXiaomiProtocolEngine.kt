@@ -9,6 +9,7 @@ import com.example.core.media.LiveOpusAudioPlayer
 import com.example.core.network.NetworkMonitor
 import com.example.core.stream.AlarmAndToneSynthesizer
 import com.example.core.stream.AlarmPreset
+import com.example.core.stream.AudioFramePacer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,9 +20,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -75,6 +78,7 @@ class RealXiaomiProtocolEngine(
     @Volatile private var preferredDecoderMode: DecoderMode = DecoderMode.AUTO_HW_TO_SW
     @Volatile private var activeAlarmJob: Job? = null
     @Volatile private var activeAlarmCameraId: String? = null
+    @Volatile private var activeAlarmPacerCancel: (() -> Unit)? = null
     @Volatile private var lastAlarmEndedMs: Long = 0L
     private var alarmCooldownJob: Job? = null
 
@@ -445,9 +449,9 @@ class RealXiaomiProtocolEngine(
             var speakerStarted = false
             val wasMuted = _cameraStates.value.firstOrNull { it.id == cameraId }?.isMuted ?: true
             try {
-                // Auto-mute live incoming audio to prevent acoustic feedback
+                // Auto-mute live incoming audio and await TX 0x105 so it never races TX 0x106
                 if (!wasMuted) {
-                    setCameraMuted(cameraId, true)
+                    muteCameraForAlarmAwait(cameraId)
                 }
                 val frames = if (preset == AlarmPreset.CUSTOM && customPcmaBytes != null && customPcmaBytes.size >= AlarmAndToneSynthesizer.FRAME_SAMPLES) {
                     AlarmAndToneSynthesizer.sliceOrLoopPcmaFrames(customPcmaBytes, clampedSec)
@@ -463,41 +467,46 @@ class RealXiaomiProtocolEngine(
                     ConnectionTraceLog.verifyFail(camName, "Alarm ($presetTraceLabel, ${clampedSec}s)", "RX 0x107 failed", elapsed)
                     return@launch
                 }
-                val startNs = System.nanoTime()
-                val intervalNs = AlarmAndToneSynthesizer.FRAME_DURATION_MS * 1_000_000L
-                for (i in frames.indices) {
-                    if (!client.isAuthenticated()) {
-                        writeErr = "socket disconnected"
-                        break
-                    }
-                    if (activeAlarmCameraId != cameraId) {
-                        writeErr = "cancelled"
-                        break
-                    }
-                    val err = client.sendSpeakerAlaw(frames[i])
-                    if (err != null) {
-                        writeErr = err
-                        break
-                    }
-                    sentPkts++
-                    if (i % 50 == 0) {
-                        val rem = (clampedSec - (i / 50)).coerceAtLeast(1)
-                        _alarmState.update {
-                            if (it.active && it.cameraId == cameraId) it.copy(remainingSec = rem) else it
+                val transport = client.activeTransportLabel
+                val stats = suspendCancellableCoroutine<AudioFramePacer.PacingStats> { cont ->
+                    val handle = AudioFramePacer.startAudioPriorityPacer(
+                        threadName = "alarm-pacer-$cameraId",
+                        totalFrames = frames.size,
+                        isStillActive = {
+                            when {
+                                !client.isAuthenticated() -> "socket disconnected"
+                                activeAlarmCameraId != cameraId -> "cancelled"
+                                else -> null
+                            }
+                        },
+                        sendFrame = { idx -> client.sendSpeakerAlaw(frames[idx]) },
+                        onFrameSent = { idx ->
+                            if (idx % 50 == 0) {
+                                val rem = (clampedSec - (idx / 50)).coerceAtLeast(1)
+                                _alarmState.update {
+                                    if (it.active && it.cameraId == cameraId) it.copy(remainingSec = rem) else it
+                                }
+                            }
+                        },
+                        onComplete = { result ->
+                            if (cont.isActive) cont.resume(result)
                         }
-                    }
-                    val targetNs = startNs + (i + 1).toLong() * intervalNs
-                    val sleepNs = targetNs - System.nanoTime()
-                    if (sleepNs > 0L) {
-                        delay(sleepNs / 1_000_000L)
-                    }
+                    )
+                    activeAlarmPacerCancel = handle::cancel
+                    cont.invokeOnCancellation { handle.cancel() }
                 }
+                activeAlarmPacerCancel = null
+                sentPkts = stats.sentPkts
+                writeErr = stats.error
                 val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                val pacingSummary = "transport=$transport avgGapMs=${"%.1f".format(Locale.US, stats.avgGapMs)} " +
+                    "maxGapMs=${"%.1f".format(Locale.US, stats.maxGapMs)} " +
+                    "lateFrames=${stats.lateFrames} clamped=${stats.clampedStalls}"
                 if (writeErr != null || sentPkts < totalPkts) {
                     val reason = writeErr ?: "ended early"
                     ConnectionTraceLog.warn(
                         TraceTag.ALARM,
-                        "$camName: pkt=$sentPkts/$totalPkts elapsed=${elapsed}ms writeErr=$reason"
+                        "$camName: pkt=$sentPkts/$totalPkts elapsed=${elapsed}ms $pacingSummary writeErr=$reason"
                     )
                     if (reason != "cancelled") {
                         _alarmState.value = BurglarAlarmState(error = "Alarm stopped early ($sentPkts/$totalPkts pkts)")
@@ -507,11 +516,12 @@ class RealXiaomiProtocolEngine(
                     ConnectionTraceLog.verifyOk(
                         camName,
                         "Burglar Alarm ($presetTraceLabel)",
-                        "completed (pkts=$sentPkts/$totalPkts rate=${"%.1f".format(Locale.US, rate)}/s)",
+                        "completed (pkts=$sentPkts/$totalPkts rate=${"%.1f".format(Locale.US, rate)}/s $pacingSummary)",
                         elapsed
                     )
                 }
             } finally {
+                activeAlarmPacerCancel = null
                 if (speakerStarted && client.isAuthenticated()) {
                     client.stopSpeakerSession()
                 }
@@ -527,6 +537,8 @@ class RealXiaomiProtocolEngine(
     fun stopBurglarAlarm(cameraId: String? = null) {
         val target = cameraId ?: activeAlarmCameraId
         activeAlarmCameraId = null
+        activeAlarmPacerCancel?.invoke()
+        activeAlarmPacerCancel = null
         activeAlarmJob?.cancel()
         activeAlarmJob = null
         if (target != null) {
@@ -568,21 +580,19 @@ class RealXiaomiProtocolEngine(
         if (!client.startSpeakerSession()) {
             return@withContext Result.failure(IllegalStateException("Speaker 0x107 ACK failed"))
         }
-        var sent = 0
-        var writeErr: String? = null
-        try {
-            val startNs = System.nanoTime()
-            val intervalNs = AlarmAndToneSynthesizer.FRAME_DURATION_MS * 1_000_000L
-            for (i in frames.indices) {
-                val err = client.sendSpeakerAlaw(frames[i])
-                if (err != null) {
-                    writeErr = err
-                    break
-                }
-                sent++
-                val targetNs = startNs + (i + 1).toLong() * intervalNs
-                val sleepNs = targetNs - System.nanoTime()
-                if (sleepNs > 0L) delay(sleepNs / 1_000_000L)
+        val transport = client.activeTransportLabel
+        val stats = try {
+            suspendCancellableCoroutine<AudioFramePacer.PacingStats> { cont ->
+                val handle = AudioFramePacer.startAudioPriorityPacer(
+                    threadName = "tone-pacer-$cameraId",
+                    totalFrames = frames.size,
+                    isStillActive = { if (!client.isAuthenticated()) "socket disconnected" else null },
+                    sendFrame = { idx -> client.sendSpeakerAlaw(frames[idx]) },
+                    onComplete = { result ->
+                        if (cont.isActive) cont.resume(result)
+                    }
+                )
+                cont.invokeOnCancellation { handle.cancel() }
             }
         } finally {
             if (client.isAuthenticated()) {
@@ -590,11 +600,17 @@ class RealXiaomiProtocolEngine(
             }
         }
         val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-        if (writeErr != null) {
-            return@withContext Result.failure(IllegalStateException("440 Hz tone interrupted ($sent/${frames.size}): $writeErr"))
+        if (stats.error != null) {
+            return@withContext Result.failure(
+                IllegalStateException("440 Hz tone interrupted (${stats.sentPkts}/${frames.size}): ${stats.error}")
+            )
         }
-        val rate = sent * 1000.0 / elapsed.toDouble()
-        Result.success("440 Hz PCMA8 sent: pkts=$sent rate=${"%.1f".format(Locale.US, rate)}/s")
+        val rate = stats.sentPkts * 1000.0 / elapsed.toDouble()
+        Result.success(
+            "440 Hz PCMA8 sent: pkts=${stats.sentPkts} rate=${"%.1f".format(Locale.US, rate)}/s " +
+                "transport=$transport avgGapMs=${"%.1f".format(Locale.US, stats.avgGapMs)} " +
+                "maxGapMs=${"%.1f".format(Locale.US, stats.maxGapMs)} lateFrames=${stats.lateFrames}"
+        )
     }
 
     fun rollbackPendingTemporaryWrites(cameraId: String) {
@@ -1116,6 +1132,16 @@ class RealXiaomiProtocolEngine(
         clients[cameraId]?.sendMuted(muted)
         _cameraStates.update { list ->
             list.map { if (it.id == cameraId) it.copy(isMuted = muted) else it }
+        }
+    }
+
+    private suspend fun muteCameraForAlarmAwait(cameraId: String) {
+        val camName = cameraDisplayName(cameraId)
+        ConnectionTraceLog.userAction(camName, "Mute audio (alarm pre-flight)")
+        getOrCreateAudioPlayer(cameraId, camName).setMuted(true)
+        clients[cameraId]?.sendMutedAwait(true)
+        _cameraStates.update { list ->
+            list.map { if (it.id == cameraId) it.copy(isMuted = true) else it }
         }
     }
 

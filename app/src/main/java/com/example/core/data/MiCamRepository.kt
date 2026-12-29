@@ -221,6 +221,20 @@ class MiCamRepository(
         com.example.feature.surveillance.SurveillanceRepository(ctx, sDao, dao)
     }
 
+    @Volatile
+    private var surveillanceEngineInitialized: Boolean = false
+    val isSurveillanceEngineInitialized: Boolean get() = surveillanceEngineInitialized
+
+    private val _surveillanceActive = MutableStateFlow(false)
+    val surveillanceActiveFlow: StateFlow<Boolean> = _surveillanceActive.asStateFlow()
+
+    fun updateSurveillanceActive(active: Boolean) {
+        _surveillanceActive.value = active
+    }
+
+    fun surveillanceEngineIfInitialized(): com.example.feature.surveillance.SurveillanceEngine? =
+        if (surveillanceEngineInitialized) surveillanceEngine else null
+
     val surveillanceEngine: com.example.feature.surveillance.SurveillanceEngine? by lazy {
         val ctx = appContextProvider?.invoke() ?: return@lazy null
         val sRepo = surveillanceRepository ?: return@lazy null
@@ -233,7 +247,7 @@ class MiCamRepository(
             upstreamNetworkProvider = { networkMonitor.status.value.upstreamNetwork },
             sharedRateLimiter = telegramBotApiClient.rateLimiter
         )
-        com.example.feature.surveillance.SurveillanceEngine(
+        val engine = com.example.feature.surveillance.SurveillanceEngine(
             context = ctx,
             streamEngine = streamEngine,
             repository = sRepo,
@@ -243,6 +257,8 @@ class MiCamRepository(
             credentialsStore = credentialsStore,
             telegramForwarder = forwarder
         )
+        surveillanceEngineInitialized = true
+        engine
     }
 
     suspend fun currentPrefsSnapshot(): MiCamPreferences = credentialsStore.prewarm()
