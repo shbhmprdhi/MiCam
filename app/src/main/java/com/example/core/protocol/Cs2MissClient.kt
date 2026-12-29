@@ -1149,14 +1149,12 @@ class Cs2MissClient(
                     }
                     delay(5500L)
                     if (!isGenerationActive(myGen)) return@launch
-                    val isGroundFloor = cameraId.equals("groundfloor", ignoreCase = true) ||
-                        cameraName.equals("Ground Floor", ignoreCase = true)
-                    if (isGroundFloor && autoStartVideoOnConnect && authVerified.get() && videoPackets.get() == 0L) {
+                    if (autoStartVideoOnConnect && authVerified.get() && videoPackets.get() == 0L) {
                         ConnectionTraceLog.warn(
                             TraceTag.MISS,
-                            "$cameraName: still 0 HEVC packets 8s after 0x102 retry — triggering clean socket reconnect"
+                            "$cameraName: still 0 HEVC packets 8s after 0x102 retry (${dialed.protocolLabel}) — triggering clean socket reconnect"
                         )
-                        handleSocketClosed("no HEVC video 8s after 0x102", null, myGen)
+                        handleSocketClosed("no HEVC video 8s after 0x102 (${dialed.protocolLabel})", null, myGen)
                     }
                 }
                 val cancelImmediately = lifecycleLock.withLock {

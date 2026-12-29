@@ -384,10 +384,10 @@ private fun HomeCameraCard(
                 Text(
                     text = titleCaseName,
                     color = colors.textPrimary,
-                    fontFamily = PlusJakartaSansFontFamily,
-                    fontSize = 16.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = (-0.2).sp,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.3).sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
