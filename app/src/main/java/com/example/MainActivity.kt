@@ -625,6 +625,7 @@ class MainActivity : ComponentActivity() {
                                 onEnterPip = { enterCameraPip(it) },
                                 onSetForegroundLiveAi = viewModel::setForegroundLiveAi,
                                 onClearVerboseLogs = viewModel::clearSurveillanceVerboseLogs,
+                                onSelectModel = viewModel::selectSurveillanceModel,
                                 onDownloadModel = viewModel::downloadSurveillanceModel,
                                 onToggleShowBoxes = { v -> viewModel.updateSurveillancePrefs { it.copy(survShowBoxes = v) } },
                                 onTestAndSaveKey = viewModel::testGeminiApiKey,

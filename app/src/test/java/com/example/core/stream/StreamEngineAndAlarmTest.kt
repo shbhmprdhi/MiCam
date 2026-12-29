@@ -253,6 +253,56 @@ class StreamEngineAndAlarmTest {
     }
 
     @Test
+    fun allPureSineTestTones_areCleanContinuousZeroDcAndCapped() {
+        val expectedHz = mapOf(
+            AlarmPreset.PURE_650HZ to 650,
+            AlarmPreset.PURE_800HZ to 800,
+            AlarmPreset.PURE_1000HZ to 1_000,
+            AlarmPreset.PURE_1250HZ to 1_250,
+            AlarmPreset.PURE_1500HZ to 1_500,
+            AlarmPreset.PURE_2000HZ to 2_000
+        )
+        val purePresets = AlarmPreset.entries.filter { it.isPureSine }
+        assertTrue("Expected at least 6 pure-sine presets (1 kHz + 5+ more), got ${purePresets.size}", purePresets.size >= 6)
+        purePresets.forEach { preset ->
+            val pcm = AlarmAndToneSynthesizer.generateSecuritySirenPcm(durationSec = 3, preset = preset)
+            assertEquals("${preset.id} length", 3 * AlarmAndToneSynthesizer.SAMPLE_RATE_HZ, pcm.size)
+            assertEquals("${preset.id} starts at 0", 0, pcm.first().toInt())
+            assertEquals("${preset.id} ends at 0", 0, pcm.last().toInt())
+            val maxAbs = pcm.maxOf { abs(it.toInt()) }
+            assertTrue("${preset.id} peak $maxAbs out of range", maxAbs in 15_000..AlarmAndToneSynthesizer.MAX_PCM_PEAK)
+            val avg = pcm.map { it.toDouble() }.average()
+            assertTrue("${preset.id} DC offset too high: $avg", abs(avg) < 100.0)
+            expectedHz[preset]?.let { hz ->
+                var crossings = 0
+                for (i in 8_001 until 16_000) {
+                    if ((pcm[i - 1] < 0 && pcm[i] >= 0) || (pcm[i - 1] >= 0 && pcm[i] < 0)) crossings++
+                }
+                val expectedCrossings = hz * 2
+                assertTrue(
+                    "${preset.id} expected ~$expectedCrossings crossings/s, got $crossings",
+                    abs(crossings - expectedCrossings) <= 30
+                )
+            }
+        }
+    }
+
+    @Test
+    fun detectionModelCatalog_hasUniqueHttpsOfficialModels() {
+        val models = com.example.feature.surveillance.DetectionModelCatalog.models
+        assertTrue("Expected multiple selectable models", models.size >= 4)
+        assertEquals(models.size, models.map { it.id }.toSet().size)
+        assertEquals(models.size, models.map { it.filename }.toSet().size)
+        assertTrue(models.any { it.nominalSizeMb > 10f })
+        models.forEach { spec ->
+            assertTrue(spec.downloadUrl.startsWith("https://storage.googleapis.com/mediapipe-models/object_detector/"))
+            assertTrue(spec.downloadUrl.endsWith(".tflite"))
+            assertTrue(spec.detailText.isNotBlank())
+            assertTrue(spec.minBytes > 0L)
+        }
+    }
+
+    @Test
     fun buzzerPresets_haveContinuousPhaseSmoothEdgesAndNoDcOffset() {
         val klaxon = AlarmAndToneSynthesizer.generateSecuritySirenPcm(3, AlarmPreset.KLAXON_HILO)
         val wail = AlarmAndToneSynthesizer.generateSecuritySirenPcm(3, AlarmPreset.SECURITY_WAIL)

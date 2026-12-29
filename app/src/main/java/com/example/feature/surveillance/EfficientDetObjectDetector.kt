@@ -25,90 +25,148 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
- * Single shared MediaPipe `ObjectDetector` (EfficientDet-Lite0 INT8, 320x320 RGB, 80 COCO classes)
- * running strictly in **`RunningMode.IMAGE`** behind a single [Mutex] so two cameras never allocate
- * duplicate TFLite interpreters or race on native buffers.
+ * Single shared MediaPipe `ObjectDetector` (configurable via [DetectionModelCatalog] — EfficientDet-Lite0/Lite2
+ * and SSD MobileNetV2, 80 COCO classes) running strictly in **`RunningMode.IMAGE`** behind a single [Mutex]
+ * so two cameras never allocate duplicate TFLite interpreters or race on native buffers.
  *
- * Model resolution order:
- * 1. Bundled asset `assets/models/efficientdet_lite0_int8.tflite` (if present in APK).
- * 2. Verified local download in `filesDir/models/efficientdet_lite0_int8.tflite`.
+ * Model resolution order for the selected [DetectionModelSpec]:
+ * 1. Bundled asset (`spec.bundledAssetPath`, if present in APK).
+ * 2. Verified local download in `filesDir/models/<spec.filename>`.
  * 3. Otherwise exposes one-tap HTTPS download pinned to the validated upstream `Network` (SoftAP-safe).
  */
 class EfficientDetObjectDetector(
     private val context: Context,
-    private val upstreamNetworkProvider: () -> Network?
+    private val upstreamNetworkProvider: () -> Network?,
+    initialModelId: String = DetectionModelCatalog.DEFAULT_MODEL_ID
 ) {
     private val mutex = Mutex()
     private var detector: ObjectDetector? = null
     private var activeScoreThreshold: Float = 0.45f
+    private var activeLoadedModelId: String? = null
+
+    @Volatile
+    private var selectedSpec: DetectionModelSpec = DetectionModelCatalog.specFor(initialModelId)
 
     private val modelDir = File(context.filesDir, "models")
-    private val downloadedModelFile = File(modelDir, MODEL_FILENAME)
 
     private val _modelStatus = MutableStateFlow(inspectCurrentModelStatus())
     val modelStatus: StateFlow<SurveillanceModelStatus> = _modelStatus.asStateFlow()
 
+    private fun fileFor(spec: DetectionModelSpec): File = File(modelDir, spec.filename)
+
+    private fun hasBundledAsset(spec: DetectionModelSpec): Boolean {
+        val path = spec.bundledAssetPath ?: return false
+        return runCatching {
+            context.assets.open(path).use { it.read() != -1 }
+        }.getOrDefault(false)
+    }
+
+    private fun isInstalledOnDisk(spec: DetectionModelSpec): Boolean {
+        val f = fileFor(spec)
+        return f.exists() && f.length() > spec.minBytes
+    }
+
+    private fun computeInstalledIds(): Set<String> =
+        DetectionModelCatalog.models
+            .filter { hasBundledAsset(it) || isInstalledOnDisk(it) }
+            .map { it.id }
+            .toSet()
+
+    fun currentModelId(): String = selectedSpec.id
+
     fun inspectCurrentModelStatus(): SurveillanceModelStatus {
-        val assetExists = hasBundledAsset()
-        if (assetExists) {
+        val spec = selectedSpec
+        val installed = computeInstalledIds()
+        if (hasBundledAsset(spec)) {
             return SurveillanceModelStatus(
                 state = SurveillanceModelState.READY,
                 progressPct = 100,
-                sourceLabel = "Bundled asset",
-                sizeMb = 4.6f
+                sourceLabel = "${spec.displayName} • Bundled asset",
+                sizeMb = spec.nominalSizeMb,
+                selectedModelId = spec.id,
+                selectedModelLabel = spec.displayName,
+                installedModelIds = installed
             )
         }
-        if (downloadedModelFile.exists() && downloadedModelFile.length() > MIN_MODEL_BYTES) {
-            val sizeMb = downloadedModelFile.length() / (1024f * 1024f)
+        val f = fileFor(spec)
+        if (isInstalledOnDisk(spec)) {
+            val sizeMb = f.length() / (1024f * 1024f)
             return SurveillanceModelStatus(
                 state = SurveillanceModelState.READY,
                 progressPct = 100,
-                sourceLabel = "Verified local model",
+                sourceLabel = "${spec.displayName} • Verified local",
                 sizeMb = sizeMb,
-                sha256Prefix = computeSha256Prefix(downloadedModelFile)
+                sha256Prefix = computeSha256Prefix(f),
+                selectedModelId = spec.id,
+                selectedModelLabel = spec.displayName,
+                installedModelIds = installed
             )
         }
         return SurveillanceModelStatus(
             state = SurveillanceModelState.NOT_INSTALLED,
             progressPct = 0,
-            sourceLabel = "Not downloaded (~4.6 MB)"
+            sourceLabel = "${spec.displayName} • Not downloaded (${spec.sizeLabel})",
+            selectedModelId = spec.id,
+            selectedModelLabel = spec.displayName,
+            installedModelIds = installed
         )
     }
 
-    private fun hasBundledAsset(): Boolean = runCatching {
-        context.assets.open(ASSET_MODEL_PATH).use { it.read() != -1 }
-    }.getOrDefault(false)
+    /**
+     * Switches the active model selection and resets the cached native `ObjectDetector`
+     * so the next frame lazily initializes the newly chosen `.tflite` file.
+     */
+    suspend fun selectModel(modelId: String): DetectionModelSpec {
+        val next = DetectionModelCatalog.specFor(modelId)
+        val changed = next.id != selectedSpec.id || activeLoadedModelId != next.id
+        selectedSpec = next
+        if (changed) {
+            mutex.withLock {
+                runCatching { detector?.close() }
+                detector = null
+                activeLoadedModelId = null
+            }
+        }
+        _modelStatus.value = inspectCurrentModelStatus()
+        ConnectionTraceLog.info(TraceTag.SURV, "Selected object model: ${next.displayName} (${next.sizeLabel})")
+        return next
+    }
 
     /**
-     * One-tap download of official Google MediaPipe `efficientdet_lite0_int8.tflite` into `filesDir/models/`
+     * One-tap download of the specified official Google MediaPipe `.tflite` model into `filesDir/models/`
      * with atomic temp rename and SHA-256 integrity recording. Never touches SoftAP LAN interface.
      */
-    suspend fun downloadModelIfNeeded(): Result<File> = withContext(Dispatchers.IO) {
-        if (hasBundledAsset()) {
-            _modelStatus.value = inspectCurrentModelStatus()
-            return@withContext Result.success(downloadedModelFile)
+    suspend fun downloadModelIfNeeded(modelId: String = selectedSpec.id): Result<File> = withContext(Dispatchers.IO) {
+        val spec = DetectionModelCatalog.specFor(modelId)
+        if (spec.id != selectedSpec.id) {
+            selectModel(spec.id)
         }
-        if (downloadedModelFile.exists() && downloadedModelFile.length() > MIN_MODEL_BYTES) {
+        val targetFile = fileFor(spec)
+        if (hasBundledAsset(spec) || isInstalledOnDisk(spec)) {
             _modelStatus.value = inspectCurrentModelStatus()
-            return@withContext Result.success(downloadedModelFile)
+            return@withContext Result.success(targetFile)
         }
         modelDir.mkdirs()
-        val tempFile = File(modelDir, "$MODEL_FILENAME.part")
+        val tempFile = File(modelDir, "${spec.filename}.part")
+        val installedBefore = computeInstalledIds()
         _modelStatus.value = SurveillanceModelStatus(
             state = SurveillanceModelState.DOWNLOADING,
             progressPct = 1,
-            sourceLabel = "Connecting to storage.googleapis.com…"
+            sourceLabel = "Connecting for ${spec.displayName}…",
+            selectedModelId = spec.id,
+            selectedModelLabel = spec.displayName,
+            installedModelIds = installedBefore
         )
         try {
             val client = PinnedOkHttpFactory.buildUpstreamClient(upstreamNetworkProvider())
                 .newBuilder()
                 .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(90, TimeUnit.SECONDS)
                 .build()
-            val req = Request.Builder().url(MODEL_DOWNLOAD_URL).get().build()
+            val req = Request.Builder().url(spec.downloadUrl).get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    throw IOException("HTTP ${resp.code} downloading EfficientDet model")
+                    throw IOException("HTTP ${resp.code} downloading ${spec.displayName}")
                 }
                 val body = resp.body ?: throw IOException("Empty model response body")
                 val totalBytes = body.contentLength().coerceAtLeast(1L)
@@ -130,41 +188,49 @@ class EfficientDetObjectDetector(
                                 _modelStatus.value = SurveillanceModelStatus(
                                     state = SurveillanceModelState.DOWNLOADING,
                                     progressPct = pct,
-                                    sourceLabel = "Downloading (${written / 1024} KB)"
+                                    sourceLabel = "Downloading ${spec.displayName} (${written / 1024} KB)",
+                                    selectedModelId = spec.id,
+                                    selectedModelLabel = spec.displayName,
+                                    installedModelIds = installedBefore
                                 )
                             }
                         }
                         output.flush()
                     }
                 }
-                if (written < MIN_MODEL_BYTES) {
+                if (written < spec.minBytes) {
                     tempFile.delete()
                     throw IOException("Downloaded model too small (${written}B)")
                 }
                 val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
-                if (downloadedModelFile.exists()) downloadedModelFile.delete()
-                if (!tempFile.renameTo(downloadedModelFile)) {
-                    tempFile.copyTo(downloadedModelFile, overwrite = true)
+                if (targetFile.exists()) targetFile.delete()
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
                     tempFile.delete()
                 }
                 // Reset cached detector so next detect() loads the fresh model
                 mutex.withLock {
                     runCatching { detector?.close() }
                     detector = null
+                    activeLoadedModelId = null
                 }
+                val installedAfter = computeInstalledIds()
                 val ready = SurveillanceModelStatus(
                     state = SurveillanceModelState.READY,
                     progressPct = 100,
-                    sourceLabel = "Verified local model",
+                    sourceLabel = "${spec.displayName} • Verified local",
                     sizeMb = written / (1024f * 1024f),
-                    sha256Prefix = shaHex.take(12)
+                    sha256Prefix = shaHex.take(12),
+                    selectedModelId = spec.id,
+                    selectedModelLabel = spec.displayName,
+                    installedModelIds = installedAfter
                 )
                 _modelStatus.value = ready
                 ConnectionTraceLog.ok(
                     TraceTag.SURV,
-                    "EfficientDet-Lite0 ready (${written / 1024} KB, sha256:${shaHex.take(12)})"
+                    "${spec.displayName} ready (${written / 1024} KB, sha256:${shaHex.take(12)})"
                 )
-                Result.success(downloadedModelFile)
+                Result.success(targetFile)
             }
         } catch (t: Throwable) {
             tempFile.delete()
@@ -172,10 +238,13 @@ class EfficientDetObjectDetector(
             _modelStatus.value = SurveillanceModelStatus(
                 state = SurveillanceModelState.ERROR,
                 progressPct = 0,
-                sourceLabel = "Download failed",
-                errorMessage = msg
+                sourceLabel = "${spec.displayName} • Download failed",
+                errorMessage = msg,
+                selectedModelId = spec.id,
+                selectedModelLabel = spec.displayName,
+                installedModelIds = computeInstalledIds()
             )
-            ConnectionTraceLog.error(TraceTag.SURV, "EfficientDet download failed: $msg")
+            ConnectionTraceLog.error(TraceTag.SURV, "${spec.displayName} download failed: $msg")
             Result.failure(t)
         }
     }
@@ -229,18 +298,20 @@ class EfficientDetObjectDetector(
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
             return null
         }
+        val spec = selectedSpec
         val existing = detector
-        if (existing != null && kotlin.math.abs(activeScoreThreshold - scoreThreshold) < 0.02f) {
+        if (existing != null && activeLoadedModelId == spec.id && kotlin.math.abs(activeScoreThreshold - scoreThreshold) < 0.02f) {
             return existing
         }
         runCatching { existing?.close() }
         detector = null
+        activeLoadedModelId = null
 
+        val targetFile = fileFor(spec)
         val baseOptsBuilder = BaseOptions.builder()
         when {
-            hasBundledAsset() -> baseOptsBuilder.setModelAssetPath(ASSET_MODEL_PATH)
-            downloadedModelFile.exists() && downloadedModelFile.length() > MIN_MODEL_BYTES ->
-                baseOptsBuilder.setModelAssetPath(downloadedModelFile.absolutePath)
+            hasBundledAsset(spec) -> baseOptsBuilder.setModelAssetPath(spec.bundledAssetPath!!)
+            isInstalledOnDisk(spec) -> baseOptsBuilder.setModelAssetPath(targetFile.absolutePath)
             else -> return null
         }
 
@@ -256,17 +327,21 @@ class EfficientDetObjectDetector(
             ObjectDetector.createFromOptions(context, options).also {
                 detector = it
                 activeScoreThreshold = scoreThreshold
+                activeLoadedModelId = spec.id
                 ConnectionTraceLog.ok(
                     TraceTag.SURV,
-                    "MediaPipe ObjectDetector initialized (IMAGE mode, threshold=${"%.2f".format(scoreThreshold)})"
+                    "MediaPipe ObjectDetector initialized (${spec.displayName}, IMAGE mode, threshold=${"%.2f".format(scoreThreshold)})"
                 )
             }
         }.getOrElse { err ->
-            ConnectionTraceLog.error(TraceTag.SURV, "ObjectDetector init failed", err)
+            ConnectionTraceLog.error(TraceTag.SURV, "ObjectDetector init failed (${spec.displayName})", err)
             _modelStatus.value = SurveillanceModelStatus(
                 state = SurveillanceModelState.ERROR,
-                sourceLabel = "Init failed",
-                errorMessage = err.message ?: err.javaClass.simpleName
+                sourceLabel = "${spec.displayName} • Init failed",
+                errorMessage = err.message ?: err.javaClass.simpleName,
+                selectedModelId = spec.id,
+                selectedModelLabel = spec.displayName,
+                installedModelIds = computeInstalledIds()
             )
             null
         }
@@ -276,6 +351,7 @@ class EfficientDetObjectDetector(
         mutex.withLock {
             runCatching { detector?.close() }
             detector = null
+            activeLoadedModelId = null
         }
     }
 
@@ -291,12 +367,4 @@ class EfficientDetObjectDetector(
         }
         md.digest().joinToString("") { "%02x".format(it) }.take(12)
     }.getOrDefault("")
-
-    companion object {
-        const val ASSET_MODEL_PATH = "models/efficientdet_lite0_int8.tflite"
-        const val MODEL_FILENAME = "efficientdet_lite0_int8.tflite"
-        const val MODEL_DOWNLOAD_URL =
-            "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite"
-        private const val MIN_MODEL_BYTES = 1_000_000L
-    }
 }

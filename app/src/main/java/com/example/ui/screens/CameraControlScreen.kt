@@ -51,12 +51,15 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -71,6 +74,8 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -204,7 +209,8 @@ fun CameraControlScreen(
     onEnterPip: (CameraDeviceState) -> Unit = {},
     onSetForegroundLiveAi: (String?, Boolean) -> Unit = { _, _ -> },
     onClearVerboseLogs: () -> Unit = {},
-    onDownloadModel: () -> Unit = {},
+    onSelectModel: (String) -> Unit = {},
+    onDownloadModel: (String) -> Unit = {},
     onToggleShowBoxes: (Boolean) -> Unit = {},
     onTestAndSaveKey: (String, String) -> Unit = { _, _ -> },
     onRemoveKey: () -> Unit = {},
@@ -785,6 +791,7 @@ fun CameraControlScreen(
                         onToggleVerbose = { verboseEnabled = it },
                         onOpenNightDim = { showNightDim = true },
                         modelStatus = modelStatus,
+                        onSelectModel = onSelectModel,
                         onDownloadModel = onDownloadModel,
                         liveOverlaysFlow = liveOverlaysFlow,
                         verboseLogsFlow = verboseLogsFlow,
@@ -883,11 +890,7 @@ private fun ControlTabContent(
     val colors = MiCamThemeTokens.colors
     val haptic = LocalHapticFeedback.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val coordsText = if (camera.ptzAngle != null && camera.ptzElevation != null) {
-        "Pan ${camera.ptzAngle}° · Tilt ${camera.ptzElevation}°"
-    } else {
-        "Pan --° · Tilt --°"
-    }
+    var toneMenuExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -902,34 +905,6 @@ private fun ControlTabContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Two-Way Talk & Alarm header (clean title & subtitle — removed redundant pill chip)
-                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Two-Way Talk & Alarm",
-                            color = colors.textPrimary,
-                            fontFamily = SansFontFamily,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        val pttTelemetry = when {
-                            alarmState.active && alarmState.cameraId == camera.id ->
-                                "Siren active • ${alarmState.remainingSec}s left (peak -2.5 dBFS)"
-                            alarmState.cooldownSec > 0 ->
-                                "Alarm cooling down (${alarmState.cooldownSec}s)"
-                            alarmState.error != null -> alarmState.error
-                            pttPermMessage != null -> pttPermMessage
-                            mediaStatus.pttError != null -> mediaStatus.pttError
-                            mediaStatus.pttActive || mediaStatus.pttPacketsSent > 0L ->
-                                "${mediaStatus.pttPacketsSent} pkts • ${"%.1f".format(Locale.US, mediaStatus.pttPacketRatePps)} pkt/s"
-                            else -> "8 kHz G.711 A-law • waits for 0x107 ACK"
-                        }
-                        Text(
-                            text = pttTelemetry,
-                            color = if (mediaStatus.pttError != null || pttPermMessage != null || alarmState.active) colors.crimson else colors.textTertiary,
-                            style = TextStyle(fontFamily = MonoFontFamily, fontSize = 10.sp, fontFeatureSettings = "tnum")
-                        )
-                    }
-
                     val pttActive = mediaStatus.pttActive
                     val isCameraLive = camera.connectionState == ConnectionState.LIVE
                     val isAlarmThisCam = alarmState.active && alarmState.cameraId == camera.id
@@ -940,337 +915,454 @@ private fun ControlTabContent(
                         else -> WarmBlueAccent
                     }
                     val pttContentColor = if (isCameraLive) Color.White else colors.textTertiary
+                    val pttTelemetry = when {
+                        alarmState.active && alarmState.cameraId == camera.id ->
+                            "Siren active • ${alarmState.remainingSec}s left"
+                        alarmState.cooldownSec > 0 ->
+                            "Cooldown (${alarmState.cooldownSec}s)"
+                        alarmState.error != null -> alarmState.error
+                        pttPermMessage != null -> pttPermMessage
+                        mediaStatus.pttError != null -> mediaStatus.pttError
+                        mediaStatus.pttActive || mediaStatus.pttPacketsSent > 0L ->
+                            "${mediaStatus.pttPacketsSent} pkts • ${"%.1f".format(Locale.US, mediaStatus.pttPacketRatePps)} pkt/s"
+                        else -> "8 kHz G.711 A-law"
+                    }
 
+                    // Side-by-side layout: Talk + Alarm on LEFT, Motor PTZ D-pad on RIGHT
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (pttTapToTalk) {
-                            Button(
-                                onClick = onRequestMicAndStart,
-                                enabled = isCameraLive && !isAlarmThisCam,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = pttColor,
-                                    contentColor = pttContentColor,
-                                    disabledContainerColor = colors.surfaceSubtle,
-                                    disabledContentColor = colors.textTertiary
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp)
-                                    .testTag("control_ptt_button")
-                            ) {
-                                Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(6.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = when {
-                                        !isCameraLive -> "Reconnecting…"
-                                        pttActive -> "Stop"
-                                        else -> "Tap to Talk"
-                                    },
+                                    text = "Talk & Alarm",
+                                    color = colors.textPrimary,
                                     fontFamily = SansFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    fontSize = 13.sp
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = pttTelemetry,
+                                    color = if (mediaStatus.pttError != null || pttPermMessage != null || alarmState.active) colors.crimson else colors.textTertiary,
+                                    style = TextStyle(fontFamily = MonoFontFamily, fontSize = 10.sp, fontFeatureSettings = "tnum"),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        } else {
-                            val pttEnabled = isCameraLive && !isAlarmThisCam
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (pttEnabled) pttColor else pttColor.copy(alpha = 0.65f))
-                                    .pointerInput(camera.id, pttEnabled) {
-                                        if (!pttEnabled) return@pointerInput
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            down.consume()
-                                            if (!onHasMicPermission()) {
-                                                onRequestMicOnly()
-                                                waitForUpOrCancellation()
-                                                return@awaitEachGesture
-                                            }
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onTogglePtt(true, camera.id)
-                                            waitForUpOrCancellation()
-                                            onTogglePtt(false, camera.id)
-                                        }
-                                    }
-                                    .semantics {
-                                        role = Role.Button
-                                        contentDescription = if (isCameraLive) "Hold to talk" else "Camera reconnecting"
-                                    }
-                                    .testTag("control_ptt_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+
+                            if (pttTapToTalk) {
+                                Button(
+                                    onClick = onRequestMicAndStart,
+                                    enabled = isCameraLive && !isAlarmThisCam,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = pttColor,
+                                        contentColor = pttContentColor,
+                                        disabledContainerColor = colors.surfaceSubtle,
+                                        disabledContentColor = colors.textTertiary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("control_ptt_button")
                                 ) {
-                                    Icon(Icons.Rounded.Mic, null, tint = pttContentColor, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.size(6.dp))
                                     Text(
                                         text = when {
                                             !isCameraLive -> "Reconnecting…"
-                                            pttActive -> "Release • ${mediaStatus.pttPacketsSent}"
-                                            mediaStatus.pttState == PttPipelineState.STARTING -> "0x107 ACK…"
-                                            else -> "Hold to Talk"
+                                            pttActive -> "Stop"
+                                            else -> "Tap to Talk"
                                         },
-                                        color = pttContentColor,
                                         fontFamily = SansFontFamily,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
-                                        fontSize = 13.sp
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            } else {
+                                val pttEnabled = isCameraLive && !isAlarmThisCam
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (pttEnabled) pttColor else pttColor.copy(alpha = 0.65f))
+                                        .pointerInput(camera.id, pttEnabled) {
+                                            if (!pttEnabled) return@pointerInput
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                down.consume()
+                                                if (!onHasMicPermission()) {
+                                                    onRequestMicOnly()
+                                                    waitForUpOrCancellation()
+                                                    return@awaitEachGesture
+                                                }
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onTogglePtt(true, camera.id)
+                                                waitForUpOrCancellation()
+                                                onTogglePtt(false, camera.id)
+                                            }
+                                        }
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = if (isCameraLive) "Hold to talk" else "Camera reconnecting"
+                                        }
+                                        .testTag("control_ptt_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Mic, null, tint = pttContentColor, modifier = Modifier.size(17.dp))
+                                        Text(
+                                            text = when {
+                                                !isCameraLive -> "Reconnecting…"
+                                                pttActive -> "Release • ${mediaStatus.pttPacketsSent}"
+                                                mediaStatus.pttState == PttPipelineState.STARTING -> "0x107 ACK…"
+                                                else -> "Hold to Talk"
+                                            },
+                                            color = pttContentColor,
+                                            fontFamily = SansFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isAlarmThisCam) {
+                                Button(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onStopAlarm(camera.id)
+                                        onDismissAlarmPicker()
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.crimson, contentColor = Color.White),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("control_alarm_stop_button")
+                                ) {
+                                    Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("STOP (${alarmState.remainingSec}s)", fontFamily = MonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                val onCooldown = alarmState.cooldownSec > 0
+                                Button(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleAlarmPicker()
+                                    },
+                                    enabled = isCameraLive && !onCooldown && !pttActive,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.crimsonContainer,
+                                        contentColor = colors.crimson,
+                                        disabledContainerColor = colors.surfaceSubtle,
+                                        disabledContentColor = colors.textTertiary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("control_alarm_button")
+                                ) {
+                                    Icon(Icons.Rounded.Campaign, null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.size(5.dp))
+                                    Text(
+                                        text = if (onCooldown) "Wait ${alarmState.cooldownSec}s" else if (showAlarmPicker) "Hide Fire" else "Alarm",
+                                        fontFamily = SansFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        fontSize = 12.sp
                                     )
                                 }
                             }
                         }
 
-                        if (isAlarmThisCam) {
-                            Button(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onStopAlarm(camera.id)
-                                    onDismissAlarmPicker()
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.crimson, contentColor = Color.White),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                modifier = Modifier
-                                    .height(50.dp)
-                                    .testTag("control_alarm_stop_button")
-                            ) {
-                                Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(4.dp))
-                                Text("STOP (${alarmState.remainingSec}s)", fontFamily = MonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        } else {
-                            val onCooldown = alarmState.cooldownSec > 0
-                            Button(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleAlarmPicker()
-                                },
-                                enabled = isCameraLive && !onCooldown && !pttActive,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.crimsonContainer,
-                                    contentColor = colors.crimson,
-                                    disabledContainerColor = colors.surfaceSubtle,
-                                    disabledContentColor = colors.textTertiary
-                                ),
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                modifier = Modifier
-                                    .height(50.dp)
-                                    .testTag("control_alarm_button")
-                            ) {
-                                Icon(Icons.Rounded.Campaign, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(5.dp))
-                                Text(
-                                    text = if (onCooldown) "${alarmState.cooldownSec}s" else "Alarm",
-                                    fontFamily = SansFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                    }
-
-                    // Expandable Alarm Presets + Custom Audio Loader + Duration (3s | 5s | 10s)
-                    AnimatedVisibility(
-                        visible = showAlarmPicker && !isAlarmThisCam && alarmState.cooldownSec == 0,
-                        enter = fadeIn(),
-                        exit = fadeOut()
-                    ) {
+                        // Compact Motor PTZ D-pad on RIGHT (stale pan/tilt degree pill removed)
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.crimsonContainer)
-                                .border(1.dp, colors.crimson.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = "Alarm preset (peak capped -2.5 dBFS / 75%):",
-                                color = colors.crimson,
-                                fontFamily = MonoFontFamily,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
+                            CircularPtzDPad(
+                                outerSize = 148.dp,
+                                onDirectionTap = { pan, tilt, label ->
+                                    onSendPtz(camera.id, pan, tilt)
+                                    onUpdatePtzFeedback("MISS 0x112 → $label")
+                                },
+                                onDirectionHoldStep = { pan, tilt, label ->
+                                    onUpdatePtzFeedback("Holding → $label")
+                                    onSendPtzHoldStep(camera.id, pan, tilt)
+                                }
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                AlarmPreset.entries.forEach { preset ->
-                                    val selected = alarmPreset == preset
-                                    Box(
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .clickable {
-                                                onClearCustomFeedback()
-                                                onSetAlarmPreset(preset)
-                                            }
-                                            .testTag("alarm_preset_${preset.id}"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = preset.label,
-                                            color = if (selected) Color.White else colors.crimson,
-                                            fontFamily = SansFontFamily,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (selected) colors.crimson else colors.surface)
-                                                .border(1.dp, colors.crimson.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
-                                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedButton(
-                                    onClick = onPickCustomAudio,
-                                    enabled = !isImportingTone,
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
-                                    modifier = Modifier.height(48.dp).testTag("alarm_load_custom_button")
-                                ) {
-                                    Icon(Icons.Rounded.AudioFile, "Load custom audio file", tint = colors.crimson, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.size(4.dp))
-                                    Text(if (isImportingTone) "Converting…" else "Load Audio", color = colors.crimson, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                                OutlinedButton(
-                                    onClick = { onPreviewAlarm(alarmPreset) },
-                                    enabled = !isImportingTone && (alarmPreset != AlarmPreset.CUSTOM || customAlarmFileName.isNotBlank()),
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
-                                    modifier = Modifier.height(48.dp).testTag("alarm_preview_phone_button")
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, "Preview alarm on phone", tint = colors.crimson, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.size(3.dp))
-                                    Text("Preview", color = colors.crimson, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                                if (customAlarmFileName.isNotBlank()) {
-                                    IconButton(
-                                        onClick = {
-                                            onRemoveCustomAlarmTone()
-                                            onCustomFeedback("Custom tone removed", false)
-                                        }
-                                    ) {
-                                        Icon(Icons.Rounded.DeleteOutline, "Remove custom tone", tint = colors.crimson, modifier = Modifier.size(20.dp))
-                                    }
-                                }
-                            }
-                            if (customAlarmFileName.isNotBlank()) {
-                                Text(
-                                    text = "Custom: $customAlarmFileName (${"%.1f".format(Locale.US, customAlarmDurationSec)}s · 8 kHz PCMA8)",
-                                    color = colors.textSecondary,
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 10.sp
-                                )
-                            }
-                            if (customToneFeedback != null) {
-                                Text(
-                                    text = customToneFeedback,
-                                    color = if (customToneIsError) colors.crimson else colors.emerald,
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 10.sp
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Fire alarm:", color = colors.crimson, fontFamily = MonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf(3, 5, 10).forEach { sec ->
-                                        val canFire = isCameraLive && (alarmPreset != AlarmPreset.CUSTOM || customAlarmFileName.isNotBlank())
-                                        Box(
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .clickable(enabled = canFire) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    onStopAlarmPreview()
-                                                    onDismissAlarmPicker()
-                                                    onTriggerAlarm(camera.id, sec)
-                                                }
-                                                .testTag("alarm_duration_${sec}s"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "${sec}s",
-                                                color = if (canFire) Color.White else colors.textTertiary,
-                                                fontFamily = MonoFontFamily,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .background(if (canFire) colors.crimson else colors.surfaceSubtle)
-                                                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            Text(
+                                text = ptzFeedback,
+                                color = colors.textTertiary,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 148.dp)
+                            )
                         }
                     }
 
                     HorizontalDivider(color = colors.hairline)
 
-                    // Compact Motor PTZ Control (~176 dp ring)
-                    Row(
+                    // Alarm / Test Tone Dropdown + Preview + Custom Audio Loader (always handy for tone testing)
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column {
-                            Text("Motor PTZ Control", color = colors.textPrimary, fontFamily = SansFontFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(ptzFeedback, color = colors.textTertiary, fontFamily = MonoFontFamily, fontSize = 9.sp)
-                        }
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(colors.surfaceSubtle)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                                .testTag("control_ptz_coords_pill")
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (camera.ptzMoving) {
-                                CircularProgressIndicator(strokeWidth = 1.6.dp, color = WarmBlueAccent, modifier = Modifier.size(10.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.surfaceSubtle)
+                                        .border(1.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
+                                        .clickable { toneMenuExpanded = true }
+                                        .padding(horizontal = 10.dp)
+                                        .testTag("alarm_preset_dropdown"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = if (alarmPreset.isPureSine) colors.emerald else colors.crimson,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = alarmPreset.label,
+                                            color = colors.textPrimary,
+                                            fontFamily = SansFontFamily,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = alarmPreset.subtitle,
+                                            color = colors.textTertiary,
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = 9.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDropDown,
+                                        contentDescription = "Choose alarm tone",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = toneMenuExpanded,
+                                    onDismissRequest = { toneMenuExpanded = false }
+                                ) {
+                                    AlarmPreset.entries.forEach { preset ->
+                                        val selected = alarmPreset == preset
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = preset.label,
+                                                                fontFamily = SansFontFamily,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                                color = colors.textPrimary
+                                                            )
+                                                            if (preset.isPureSine) {
+                                                                Text(
+                                                                    text = "PURE",
+                                                                    fontFamily = MonoFontFamily,
+                                                                    fontSize = 8.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = colors.emerald,
+                                                                    modifier = Modifier
+                                                                        .clip(RoundedCornerShape(4.dp))
+                                                                        .background(colors.emeraldContainer)
+                                                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                        Text(
+                                                            text = preset.subtitle,
+                                                            fontFamily = MonoFontFamily,
+                                                            fontSize = 9.sp,
+                                                            color = colors.textSecondary
+                                                        )
+                                                    }
+                                                    if (selected) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Check,
+                                                            contentDescription = null,
+                                                            tint = WarmBlueAccent,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onClick = {
+                                                toneMenuExpanded = false
+                                                onClearCustomFeedback()
+                                                onSetAlarmPreset(preset)
+                                            },
+                                            modifier = Modifier.testTag("alarm_preset_${preset.id}")
+                                        )
+                                    }
+                                }
                             }
+
+                            IconButton(
+                                onClick = { onPreviewAlarm(alarmPreset) },
+                                enabled = !isImportingTone && (alarmPreset != AlarmPreset.CUSTOM || customAlarmFileName.isNotBlank()),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.surfaceSubtle)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                                    .testTag("alarm_preview_phone_button")
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, "Preview tone on phone", tint = colors.crimson, modifier = Modifier.size(20.dp))
+                            }
+
+                            IconButton(
+                                onClick = onPickCustomAudio,
+                                enabled = !isImportingTone,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.surfaceSubtle)
+                                    .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                                    .testTag("alarm_load_custom_button")
+                            ) {
+                                if (isImportingTone) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, color = colors.crimson, modifier = Modifier.size(18.dp))
+                                } else {
+                                    Icon(Icons.Rounded.AudioFile, "Load custom audio file", tint = colors.crimson, modifier = Modifier.size(19.dp))
+                                }
+                            }
+
+                            if (customAlarmFileName.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        onRemoveCustomAlarmTone()
+                                        onCustomFeedback("Custom tone removed", false)
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, "Remove custom tone", tint = colors.crimson, modifier = Modifier.size(19.dp))
+                                }
+                            }
+                        }
+
+                        if (customAlarmFileName.isNotBlank()) {
                             Text(
-                                text = coordsText,
-                                color = colors.textPrimary,
-                                style = TextStyle(fontFamily = MonoFontFamily, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+                                text = "Custom: $customAlarmFileName (${"%.1f".format(Locale.US, customAlarmDurationSec)}s · 8 kHz PCMA8)",
+                                color = colors.textSecondary,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.sp
+                            )
+                        }
+                        if (customToneFeedback != null) {
+                            Text(
+                                text = customToneFeedback,
+                                color = if (customToneIsError) colors.crimson else colors.emerald,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.sp
                             )
                         }
                     }
 
-                    CircularPtzDPad(
-                        onDirectionTap = { pan, tilt, label ->
-                            onSendPtz(camera.id, pan, tilt)
-                            onUpdatePtzFeedback("MISS 0x112 → $label")
-                        },
-                        onDirectionHoldStep = { pan, tilt, label ->
-                            onUpdatePtzFeedback("Holding → $label")
-                            onSendPtzHoldStep(camera.id, pan, tilt)
+                    // Expandable Fire Duration Confirmation (3s | 5s | 10s)
+                    AnimatedVisibility(
+                        visible = showAlarmPicker && !isAlarmThisCam && alarmState.cooldownSec == 0,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.crimsonContainer)
+                                .border(1.dp, colors.crimson.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Fire ${alarmPreset.label}:",
+                                color = colors.crimson,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(3, 5, 10).forEach { sec ->
+                                    val canFire = isCameraLive && (alarmPreset != AlarmPreset.CUSTOM || customAlarmFileName.isNotBlank())
+                                    Box(
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .clickable(enabled = canFire) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onStopAlarmPreview()
+                                                onDismissAlarmPicker()
+                                                onTriggerAlarm(camera.id, sec)
+                                            }
+                                            .testTag("alarm_duration_${sec}s"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${sec}s",
+                                            color = if (canFire) Color.White else colors.textTertiary,
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (canFire) colors.crimson else colors.surfaceSubtle)
+                                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    )
+                    }
                 }
             }
         }
@@ -1385,12 +1477,12 @@ private fun ControlTabContent(
 private fun CircularPtzDPad(
     onDirectionTap: (pan: Int, tilt: Int, label: String) -> Unit,
     onDirectionHoldStep: suspend (pan: Int, tilt: Int, label: String) -> Triple<Int?, Int?, Int?>?,
+    outerSize: androidx.compose.ui.unit.Dp = 152.dp,
     modifier: Modifier = Modifier
 ) {
     val colors = MiCamThemeTokens.colors
     var activeDir by remember { mutableStateOf<String?>(null) }
 
-    val outerSize = 176.dp
     Box(
         modifier = modifier
             .size(outerSize)
@@ -1402,7 +1494,7 @@ private fun CircularPtzDPad(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val radius = size.minDimension / 2f
             val center = Offset(size.width / 2f, size.height / 2f)
-            val innerRadius = radius * 0.40f
+            val innerRadius = radius * 0.36f
             drawCircle(color = colors.hairline.copy(alpha = 0.7f), radius = innerRadius, center = center, style = Stroke(width = 1.dp.toPx()))
             for (deg in listOf(45.0, 135.0, 225.0, 315.0)) {
                 val rad = Math.toRadians(deg)
@@ -1421,7 +1513,7 @@ private fun CircularPtzDPad(
             icon = Icons.Rounded.KeyboardArrowUp, isActive = activeDir == "UP",
             onActiveChange = { activeDir = if (it) "UP" else null },
             onTap = onDirectionTap, onHoldStep = onDirectionHoldStep,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp).size(width = 72.dp, height = 52.dp)
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 2.dp).size(width = 64.dp, height = 48.dp)
         )
         PtzHoldZone(
             dirKey = "DOWN", pan = 0, tilt = -1, label = "Tilt Down (op=4)",
@@ -1429,7 +1521,7 @@ private fun CircularPtzDPad(
             icon = Icons.Rounded.KeyboardArrowDown, isActive = activeDir == "DOWN",
             onActiveChange = { activeDir = if (it) "DOWN" else null },
             onTap = onDirectionTap, onHoldStep = onDirectionHoldStep,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp).size(width = 72.dp, height = 52.dp)
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp).size(width = 64.dp, height = 48.dp)
         )
         PtzHoldZone(
             dirKey = "LEFT", pan = -1, tilt = 0, label = "Pan Left (op=1)",
@@ -1437,7 +1529,7 @@ private fun CircularPtzDPad(
             icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft, isActive = activeDir == "LEFT",
             onActiveChange = { activeDir = if (it) "LEFT" else null },
             onTap = onDirectionTap, onHoldStep = onDirectionHoldStep,
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp).size(width = 52.dp, height = 72.dp)
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 2.dp).size(width = 48.dp, height = 64.dp)
         )
         PtzHoldZone(
             dirKey = "RIGHT", pan = 1, tilt = 0, label = "Pan Right (op=2)",
@@ -1445,7 +1537,7 @@ private fun CircularPtzDPad(
             icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight, isActive = activeDir == "RIGHT",
             onActiveChange = { activeDir = if (it) "RIGHT" else null },
             onTap = onDirectionTap, onHoldStep = onDirectionHoldStep,
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp).size(width = 52.dp, height = 72.dp)
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 2.dp).size(width = 48.dp, height = 64.dp)
         )
 
         Text(

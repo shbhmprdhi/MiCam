@@ -37,8 +37,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -50,6 +52,8 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,6 +94,7 @@ import com.example.core.data.db.SurveillanceSummaryEntity
 import com.example.core.protocol.CameraDeviceState
 import com.example.core.protocol.formatTitleCaseCameraName
 import com.example.feature.surveillance.CocoCategory
+import com.example.feature.surveillance.DetectionModelCatalog
 import com.example.feature.surveillance.GeminiQuotaGuard
 import com.example.feature.surveillance.LiveOverlayState
 import com.example.feature.surveillance.RedFlagFinding
@@ -329,7 +334,8 @@ fun CameraDetectTabContent(
     onToggleVerbose: (Boolean) -> Unit,
     onOpenNightDim: () -> Unit,
     modelStatus: SurveillanceModelStatus,
-    onDownloadModel: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onDownloadModel: (String) -> Unit,
     liveOverlaysFlow: StateFlow<Map<String, LiveOverlayState>>,
     verboseLogsFlow: StateFlow<List<VerboseDecisionEntry>>,
     onClearVerboseLogs: () -> Unit,
@@ -389,44 +395,13 @@ fun CameraDetectTabContent(
             }
         }
 
-        // Model download banner if EfficientDet isn't ready yet
-        if (modelStatus.state != SurveillanceModelState.READY) {
-            item(key = "model_banner") {
-                HairlineCard(shapeRadiusDp = 16, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "EfficientDet-Lite0 Object Model (~4.6 MB)",
-                            color = colors.textPrimary,
-                            fontFamily = SansFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = modelStatus.errorMessage ?: modelStatus.sourceLabel,
-                            color = if (modelStatus.state == SurveillanceModelState.ERROR) colors.crimson else colors.textSecondary,
-                            fontFamily = MonoFontFamily,
-                            fontSize = 10.sp
-                        )
-                        if (modelStatus.state == SurveillanceModelState.DOWNLOADING) {
-                            LinearProgressIndicator(
-                                progress = { (modelStatus.progressPct / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else {
-                            Button(
-                                onClick = onDownloadModel,
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.accentPrimary, contentColor = colors.onAccentPrimary),
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Icon(Icons.Rounded.CloudDownload, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Download On-Device Model", fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
+        // Multi-model object detector selector & download card (always visible so users can upgrade)
+        item(key = "model_banner") {
+            DetectionModelSelectorCard(
+                modelStatus = modelStatus,
+                onSelectModel = onSelectModel,
+                onDownloadModel = onDownloadModel
+            )
         }
 
         // Compact control row: Watch Mode (This Cam / Both Cams), Show Boxes, Verbose, Night-Watch Dim
@@ -1331,6 +1306,239 @@ private fun computeSummaryRangeMs(idx: Int): Pair<Long, Long> {
             }
             val start = cal.timeInMillis
             start to (start + 86_400_000L - 1L)
+        }
+    }
+}
+
+@Composable
+internal fun DetectionModelSelectorCard(
+    modelStatus: SurveillanceModelStatus,
+    onSelectModel: (String) -> Unit,
+    onDownloadModel: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MiCamThemeTokens.colors
+    var expanded by remember { mutableStateOf(false) }
+    val selectedSpec = remember(modelStatus.selectedModelId) {
+        DetectionModelCatalog.specFor(modelStatus.selectedModelId)
+    }
+    val isDownloading = modelStatus.state == SurveillanceModelState.DOWNLOADING
+    val isReady = modelStatus.state == SurveillanceModelState.READY
+    val statusBadgeText = when (modelStatus.state) {
+        SurveillanceModelState.READY -> "READY"
+        SurveillanceModelState.DOWNLOADING -> "${modelStatus.progressPct}%"
+        SurveillanceModelState.ERROR -> "ERROR"
+        SurveillanceModelState.NOT_INSTALLED -> "NOT INSTALLED"
+    }
+    val statusBadgeFg = when (modelStatus.state) {
+        SurveillanceModelState.READY -> colors.emerald
+        SurveillanceModelState.DOWNLOADING -> colors.amber
+        SurveillanceModelState.ERROR -> colors.crimson
+        SurveillanceModelState.NOT_INSTALLED -> colors.textSecondary
+    }
+    val statusBadgeBg = when (modelStatus.state) {
+        SurveillanceModelState.READY -> colors.emeraldContainer
+        SurveillanceModelState.DOWNLOADING -> colors.amberContainer
+        SurveillanceModelState.ERROR -> colors.crimsonContainer
+        SurveillanceModelState.NOT_INSTALLED -> colors.surfaceSubtle
+    }
+
+    HairlineCard(shapeRadiusDp = 16, modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Object Detection Model",
+                    color = colors.textPrimary,
+                    fontFamily = SansFontFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = statusBadgeText,
+                    color = statusBadgeFg,
+                    style = TextStyle(
+                        fontFamily = MonoFontFamily,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(statusBadgeBg)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceSubtle)
+                        .border(1.dp, colors.hairlineStrong, RoundedCornerShape(12.dp))
+                        .clickable(enabled = !isDownloading) { expanded = true }
+                        .padding(horizontal = 10.dp)
+                        .testTag("surv_model_dropdown"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "${selectedSpec.displayName} (${selectedSpec.sizeLabel})",
+                                color = colors.textPrimary,
+                                fontFamily = SansFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Text(
+                                text = selectedSpec.shortBadge,
+                                color = WarmBlueAccent,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(WarmBlueAccent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                        Text(
+                            text = selectedSpec.detailText,
+                            color = colors.textTertiary,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Select detection model",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false }
+                ) {
+                    DetectionModelCatalog.models.forEach { spec ->
+                        val isSelected = spec.id == selectedSpec.id
+                        val isInstalled = spec.id in modelStatus.installedModelIds
+                        DropdownMenuItem(
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = spec.displayName,
+                                            color = colors.textPrimary,
+                                            fontFamily = SansFontFamily,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = spec.sizeLabel,
+                                            color = colors.textSecondary,
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (isInstalled) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "Installed",
+                                                tint = colors.emerald,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "${spec.shortBadge} • ${spec.detailText}",
+                                        color = colors.textSecondary,
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 9.sp,
+                                        maxLines = 2
+                                    )
+                                }
+                            },
+                            onClick = {
+                                expanded = false
+                                onSelectModel(spec.id)
+                            },
+                            modifier = Modifier.testTag("surv_model_option_${spec.id}")
+                        )
+                    }
+                }
+            }
+
+            if (isDownloading) {
+                LinearProgressIndicator(
+                    progress = { (modelStatus.progressPct / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = modelStatus.sourceLabel,
+                    color = colors.textSecondary,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp
+                )
+            } else if (!isReady) {
+                if (!modelStatus.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = modelStatus.errorMessage,
+                        color = colors.crimson,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Button(
+                    onClick = { onDownloadModel(selectedSpec.id) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentPrimary,
+                        contentColor = colors.onAccentPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("surv_model_download_btn")
+                ) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Download ${selectedSpec.displayName} (${selectedSpec.sizeLabel})", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else {
+                Text(
+                    text = buildString {
+                        append(selectedSpec.shortBadge)
+                        if (modelStatus.sizeMb > 0f) append(" • ${"%.1f".format(Locale.US, modelStatus.sizeMb)} MB on disk")
+                        if (modelStatus.sha256Prefix.isNotBlank()) append(" • sha256:${modelStatus.sha256Prefix}")
+                    },
+                    color = colors.textSecondary,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

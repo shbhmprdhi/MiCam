@@ -53,13 +53,121 @@ enum class SurveillanceModelState {
 }
 
 @Immutable
+data class DetectionModelSpec(
+    val id: String,
+    val displayName: String,
+    val sizeLabel: String,
+    val shortBadge: String,
+    val detailText: String,
+    val inputResolution: String,
+    val precision: String,
+    val filename: String,
+    val downloadUrl: String,
+    val minBytes: Long,
+    val nominalSizeMb: Float,
+    val bundledAssetPath: String? = null
+)
+
+object DetectionModelCatalog {
+    const val DEFAULT_MODEL_ID = "efficientdet_lite0_int8"
+
+    val models: List<DetectionModelSpec> = listOf(
+        DetectionModelSpec(
+            id = "efficientdet_lite0_int8",
+            displayName = "EfficientDet-Lite0 INT8",
+            sizeLabel = "~4.6 MB",
+            shortBadge = "Fast Default",
+            detailText = "320×320 • INT8 • ~25.7% mAP • Lowest CPU & memory use",
+            inputResolution = "320×320",
+            precision = "INT8",
+            filename = "efficientdet_lite0_int8.tflite",
+            downloadUrl = "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite",
+            minBytes = 1_000_000L,
+            nominalSizeMb = 4.6f,
+            bundledAssetPath = "models/efficientdet_lite0_int8.tflite"
+        ),
+        DetectionModelSpec(
+            id = "efficientdet_lite0_fp16",
+            displayName = "EfficientDet-Lite0 FP16",
+            sizeLabel = "~7.3 MB",
+            shortBadge = "Crisper Scores",
+            detailText = "320×320 • FP16 • Half-precision weights for cleaner confidence",
+            inputResolution = "320×320",
+            precision = "FP16",
+            filename = "efficientdet_lite0_fp16.tflite",
+            downloadUrl = "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/latest/efficientdet_lite0.tflite",
+            minBytes = 3_000_000L,
+            nominalSizeMb = 7.3f
+        ),
+        DetectionModelSpec(
+            id = "efficientdet_lite2_int8",
+            displayName = "EfficientDet-Lite2 INT8",
+            sizeLabel = "~7.5 MB",
+            shortBadge = "Small Objects",
+            detailText = "448×448 • INT8 • ~34% mAP • Stronger on distant people & pets",
+            inputResolution = "448×448",
+            precision = "INT8",
+            filename = "efficientdet_lite2_int8.tflite",
+            downloadUrl = "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/latest/efficientdet_lite2.tflite",
+            minBytes = 3_000_000L,
+            nominalSizeMb = 7.5f
+        ),
+        DetectionModelSpec(
+            id = "ssd_mobilenet_v2_fp32",
+            displayName = "SSD MobileNetV2 FP32",
+            sizeLabel = "~11.3 MB",
+            shortBadge = "Low Latency",
+            detailText = "320×320 • FP32 • Fast MobileNetV2 alternative (~20% mAP)",
+            inputResolution = "320×320",
+            precision = "FP32",
+            filename = "ssd_mobilenet_v2_fp32.tflite",
+            downloadUrl = "https://storage.googleapis.com/mediapipe-models/object_detector/ssd_mobilenet_v2/float32/latest/ssd_mobilenet_v2.tflite",
+            minBytes = 5_000_000L,
+            nominalSizeMb = 11.3f
+        ),
+        DetectionModelSpec(
+            id = "efficientdet_lite2_fp16",
+            displayName = "EfficientDet-Lite2 FP16",
+            sizeLabel = "~12.1 MB",
+            shortBadge = "Balanced Pro",
+            detailText = "448×448 • FP16 • Higher-res + half-precision accuracy balance",
+            inputResolution = "448×448",
+            precision = "FP16",
+            filename = "efficientdet_lite2_fp16.tflite",
+            downloadUrl = "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/latest/efficientdet_lite2.tflite",
+            minBytes = 5_000_000L,
+            nominalSizeMb = 12.1f
+        ),
+        DetectionModelSpec(
+            id = "efficientdet_lite2_fp32",
+            displayName = "EfficientDet-Lite2 FP32",
+            sizeLabel = "~23.1 MB",
+            shortBadge = "Max Accuracy",
+            detailText = "448×448 • FP32 • Full precision for best detail (heavier CPU)",
+            inputResolution = "448×448",
+            precision = "FP32",
+            filename = "efficientdet_lite2_fp32.tflite",
+            downloadUrl = "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float32/latest/efficientdet_lite2.tflite",
+            minBytes = 10_000_000L,
+            nominalSizeMb = 23.1f
+        )
+    )
+
+    fun specFor(id: String?): DetectionModelSpec =
+        models.firstOrNull { it.id == id } ?: models.first()
+}
+
+@Immutable
 data class SurveillanceModelStatus(
     val state: SurveillanceModelState = SurveillanceModelState.NOT_INSTALLED,
     val progressPct: Int = 0,
     val sourceLabel: String = "Not downloaded",
     val sizeMb: Float = 0f,
     val sha256Prefix: String = "",
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val selectedModelId: String = DetectionModelCatalog.DEFAULT_MODEL_ID,
+    val selectedModelLabel: String = DetectionModelCatalog.specFor(DetectionModelCatalog.DEFAULT_MODEL_ID).displayName,
+    val installedModelIds: Set<String> = emptySet()
 )
 
 @Immutable

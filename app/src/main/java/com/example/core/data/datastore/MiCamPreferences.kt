@@ -99,6 +99,7 @@ data class MiCamPreferences(
     val survZoneMasksJson: String = "{}",
     val survZoneAliasesJson: String = "{}",
     val survCocoCategoriesJson: String = "[\"PEOPLE\",\"PETS\",\"VEHICLES\",\"BAGS\"]",
+    val survModelId: String = "efficientdet_lite0_int8",
     // ---- Stable In-App Updater (public-repo first; optional Tink-encrypted PAT) ----
     val updaterRepoSlug: String = "shbhmprdhi/MiCam",
     val updaterAutoCheck: Boolean = true,

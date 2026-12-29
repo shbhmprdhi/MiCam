@@ -1271,13 +1271,26 @@ class MiCamViewModel(
         repository.surveillanceEngine?.clearVerboseLogs()
     }
 
-    fun downloadSurveillanceModel() {
-        val engine = repository.surveillanceEngine ?: return
+    fun selectSurveillanceModel(modelId: String) {
+        val spec = com.example.feature.surveillance.DetectionModelCatalog.specFor(modelId)
         viewModelScope.launch {
-            val res = engine.detector.downloadModelIfNeeded()
+            repository.updatePreferences { it.copy(survModelId = spec.id) }
+            ensureSecondaryFeaturesInitialized()
+            repository.surveillanceEngine?.detector?.selectModel(spec.id)
+        }
+    }
+
+    fun downloadSurveillanceModel(modelId: String? = null) {
+        ensureSecondaryFeaturesInitialized()
+        val engine = repository.surveillanceEngine ?: return
+        val targetId = modelId ?: engine.detector.currentModelId()
+        val spec = com.example.feature.surveillance.DetectionModelCatalog.specFor(targetId)
+        viewModelScope.launch {
+            repository.updatePreferences { it.copy(survModelId = spec.id) }
+            val res = engine.detector.downloadModelIfNeeded(spec.id)
             _surveillanceFeedback.value = res.fold(
-                onSuccess = { "EfficientDet-Lite0 ready for on-device object detection" },
-                onFailure = { "Model download failed: ${it.message}" }
+                onSuccess = { "${spec.displayName} ready for on-device object detection" },
+                onFailure = { "${spec.displayName} download failed: ${it.message}" }
             )
         }
     }

@@ -242,6 +242,14 @@ class MiCamRepository(
             context = ctx,
             upstreamNetworkProvider = { networkMonitor.status.value.upstreamNetwork }
         )
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val savedId = credentialsStore.prewarm().survModelId
+                if (savedId != detector.currentModelId()) {
+                    detector.selectModel(savedId)
+                }
+            }
+        }
         val forwarder = com.example.feature.surveillance.SurveillanceTelegramForwarder(
             vaultStore = telegramVaultStore,
             upstreamNetworkProvider = { networkMonitor.status.value.upstreamNetwork },

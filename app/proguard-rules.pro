@@ -42,11 +42,13 @@
 
 # MediaPipe Tasks Vision JNI & Protobuf runtime reflection
 -keep class com.google.mediapipe.** { *; }
+-keep class com.google.common.flogger.** { *; }
 -keep class com.google.protobuf.GeneratedMessageLite** { *; }
 -keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
     <fields>;
 }
 -dontwarn com.google.mediapipe.**
+-dontwarn com.google.common.flogger.**
 -dontwarn com.google.protobuf.**
 
 # Preserve line numbers for Crash/Trace diagnostics

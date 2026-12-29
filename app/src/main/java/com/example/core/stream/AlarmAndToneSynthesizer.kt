@@ -6,20 +6,25 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.tanh
 
-enum class AlarmPreset(val id: String, val label: String, val subtitle: String) {
+enum class AlarmPreset(val id: String, val label: String, val subtitle: String, val isPureSine: Boolean = false) {
+    PURE_650HZ("pure_650hz", "650 Hz Test", "Pure 650 Hz warm steady sine", isPureSine = true),
+    PURE_800HZ("pure_800hz", "800 Hz Test", "Pure 800 Hz steady sine", isPureSine = true),
+    PURE_1000HZ("pure_1000hz", "1 kHz Test", "Pure 1,000 Hz steady sine", isPureSine = true),
+    PURE_1250HZ("pure_1250hz", "1.25 kHz Test", "Pure 1,250 Hz crisp steady sine", isPureSine = true),
+    PURE_1500HZ("pure_1500hz", "1.5 kHz Test", "Pure 1,500 Hz bright steady sine", isPureSine = true),
+    PURE_2000HZ("pure_2000hz", "2 kHz Test", "Pure 2,000 Hz high steady sine", isPureSine = true),
+    PURE_SWEEP("pure_sweep", "Pure Siren", "750 ↔ 1,450 Hz smooth pure sine", isPureSine = true),
     KLAXON_HILO("klaxon_hilo", "Piezo Hi-Lo", "960 ↔ 1,440 Hz 8-bit buzzer"),
     SECURITY_WAIL("security_wail", "Retro Siren", "880 ↔ 1,520 Hz stepped buzzer"),
     STROBE_ALERT("strobe_alert", "Piezo Beep", "1,280 Hz triple-beep buzzer"),
-    PURE_1000HZ("pure_1000hz", "1 kHz Test", "Pure 1,000 Hz steady sine"),
     CUSTOM("custom", "Custom Tone", "Loaded audio file")
 }
 
 /**
  * Pure Kotlin 8 kHz mono PCM -> ITU-T G.711 A-law synthesizers for:
- * - 3 crisp, speaker-safe 8-bit piezo buzzer presets tuned for the MJSXJ18CM small speaker
- *   (band-limited odd harmonics tapered below Nyquist, peak capped at 75% / -2.5 dBFS,
- *   monotonic 20 ms raised-cosine fade-in/out starting and ending at 0).
- * - Pure 1,000 Hz diagnostic sine tone (`PURE_1000HZ`).
+ * - 7 clean pure-sine diagnostic/test tones modeled on `1 kHz Test` (zero harmonics, zero `tanh`,
+ *   continuous phase, peak capped at 75% / -2.5 dBFS, 20 ms raised-cosine fade-in/out to 0).
+ * - 3 crisp, speaker-safe 8-bit piezo buzzer presets tuned for the MJSXJ18CM small speaker.
  * - Custom tone PCMA8 frame slicing / looping + local phone preview decoding.
  * - Labs 440 Hz PTT audio verification tone (`160 B @ 20 ms`, 50 pkt/s).
  */
@@ -70,10 +75,16 @@ object AlarmAndToneSynthesizer {
     ): ShortArray {
         val clampedSec = durationSec.coerceIn(1, MAX_ALARM_SEC)
         return when (preset) {
+            AlarmPreset.PURE_650HZ -> generatePureSinePcm(clampedSec, freqHz = 650.0)
+            AlarmPreset.PURE_800HZ -> generatePureSinePcm(clampedSec, freqHz = 800.0)
+            AlarmPreset.PURE_1000HZ -> generatePureSinePcm(clampedSec, freqHz = 1_000.0)
+            AlarmPreset.PURE_1250HZ -> generatePureSinePcm(clampedSec, freqHz = 1_250.0)
+            AlarmPreset.PURE_1500HZ -> generatePureSinePcm(clampedSec, freqHz = 1_500.0)
+            AlarmPreset.PURE_2000HZ -> generatePureSinePcm(clampedSec, freqHz = 2_000.0)
+            AlarmPreset.PURE_SWEEP -> generatePureSweepPcm(clampedSec)
             AlarmPreset.KLAXON_HILO -> generateKlaxonHiLoPcm(clampedSec)
             AlarmPreset.SECURITY_WAIL -> generateSecurityWailPcm(clampedSec)
             AlarmPreset.STROBE_ALERT -> generateStrobeAlertPcm(clampedSec)
-            AlarmPreset.PURE_1000HZ -> generatePureSinePcm(clampedSec, freqHz = 1_000.0)
             AlarmPreset.CUSTOM -> generateKlaxonHiLoPcm(clampedSec)
         }
     }
@@ -94,6 +105,31 @@ object AlarmAndToneSynthesizer {
             pcm[i] = (sin(phase) * env * amp).toInt()
                 .coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
             phase += phaseInc
+            if (phase >= TWO_PI) phase -= TWO_PI
+        }
+        return pcm
+    }
+
+    /**
+     * Continuous pure-sine siren sweep (750 <-> 1,450 Hz, 1.0 s cycle, zero silent gaps,
+     * zero harmonics, zero `tanh`) designed to sound as clean as `1 kHz Test` on small speakers.
+     */
+    fun generatePureSweepPcm(durationSec: Int): ShortArray {
+        val totalSamples = durationSec.coerceIn(1, MAX_ALARM_SEC) * SAMPLE_RATE_HZ
+        val fadeSamples = (FADE_MS * SAMPLE_RATE_HZ) / 1000
+        val cycleSamples = SAMPLE_RATE_HZ // 1.0 s smooth up/down cycle
+        val amp = (MAX_PCM_PEAK * 0.85).toInt()
+        val pcm = ShortArray(totalSamples)
+        var phase = 0.0
+        for (i in 0 until totalSamples) {
+            val cyclePos = (i % cycleSamples).toDouble() / cycleSamples.toDouble()
+            // Smooth sinusoidal frequency modulation (750 Hz .. 1,450 Hz)
+            val lfo = 0.5 * (1.0 - cos(TWO_PI * cyclePos))
+            val freqHz = 750.0 + 700.0 * lfo
+            val env = raisedCosineEnvelope(i, totalSamples, fadeSamples)
+            pcm[i] = (sin(phase) * env * amp).toInt()
+                .coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
+            phase += TWO_PI * freqHz / SAMPLE_RATE_HZ.toDouble()
             if (phase >= TWO_PI) phase -= TWO_PI
         }
         return pcm
