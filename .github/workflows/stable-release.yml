@@ -50,12 +50,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         if: steps.signing.outputs.configured == 'true'
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
+          verify-signature: true
 
       - name: Set up Gradle
         if: steps.signing.outputs.configured == 'true'
@@ -163,6 +164,11 @@ jobs:
               json.dump(data, f, indent=2)
           PY
 
+      - name: Build and verify chowkidaar-context.txt
+        if: steps.signing.outputs.configured == 'true'
+        shell: bash
+        run: .github/scripts/build_context_bundle.sh "${RUNNER_TEMP}/chowkidaar-context.txt"
+
       - name: Publish GitHub Stable Release
         if: steps.signing.outputs.configured == 'true'
         uses: softprops/action-gh-release@v3
@@ -180,7 +186,8 @@ jobs:
             dist-stable/Chowkidaar-v${{ steps.version.outputs.version_name }}.apk
             dist-stable/SHA256SUMS.txt
             dist-stable/update-stable.json
+            ${{ runner.temp }}/chowkidaar-context.txt
 
-      - name: Delete temporary keystore (always)
+      - name: Delete temporary keystore and context bundle (always)
         if: always()
-        run: rm -f "$RUNNER_TEMP/release.jks"
+        run: rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/chowkidaar-context.txt"

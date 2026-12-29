@@ -100,11 +100,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
+          verify-signature: true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -123,90 +124,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build single chowkidaar-context.txt in RUNNER_TEMP
+      - name: Build and verify chowkidaar-context.txt in RUNNER_TEMP
         shell: bash
-        run: |
-          set -euo pipefail
-          OUT="${RUNNER_TEMP}/chowkidaar-context.txt"
-          rm -f "${OUT}"
-
-          FIXED_FILES=(
-            "AGENTS.md"
-            "GEMINI.md"
-            "settings.gradle.kts"
-            "build.gradle.kts"
-            "app/build.gradle.kts"
-            "gradle/libs.versions.toml"
-            "app/src/main/AndroidManifest.xml"
-            "app/proguard-rules.pro"
-          )
-
-          ALL_FILES=()
-          for f in "${FIXED_FILES[@]}"; do
-            if [ -f "${f}" ]; then
-              ALL_FILES+=("${f}")
-            fi
-          done
-
-          if [ -d docs ]; then
-            while IFS= read -r f; do
-              [ -n "${f}" ] && ALL_FILES+=("${f}")
-            done < <(find docs -type f -name '*.md' | LC_ALL=C sort)
-          fi
-
-          if [ -d app/src/main/java ]; then
-            while IFS= read -r f; do
-              [ -n "${f}" ] && ALL_FILES+=("${f}")
-            done < <(find app/src/main/java -type f -name '*.kt' | LC_ALL=C sort)
-          fi
-
-          mapfile -t SORTED_FILES < <(printf '%s\n' "${ALL_FILES[@]}" | LC_ALL=C sort -u)
-
-          {
-            echo "================================================================================"
-            echo "CHOWKIDAAR CONTEXT BUNDLE"
-            echo "Commit SHA: ${GITHUB_SHA}"
-            echo "Ref:        ${GITHUB_REF}"
-            echo "Generated:  $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-            echo "File Count: ${#SORTED_FILES[@]}"
-            echo "================================================================================"
-            echo ""
-            echo "=== FILE INDEX ==="
-            for f in "${SORTED_FILES[@]}"; do
-              echo "- ${f}"
-            done
-            echo ""
-            for f in "${SORTED_FILES[@]}"; do
-              echo "================================================================================"
-              echo "FILE: ${f}"
-              echo "================================================================================"
-              cat "${f}"
-              echo ""
-            done
-          } > "${OUT}"
-
-          echo "Generated ${OUT} (${#SORTED_FILES[@]} files, $(wc -c < "${OUT}") bytes)"
-
-      - name: Fail-closed secret & PII sanity check on context bundle
-        shell: bash
-        run: |
-          set -euo pipefail
-          OUT="${RUNNER_TEMP}/chowkidaar-context.txt"
-          PATTERN='([0-9]{6,15}:[A-Za-z0-9_-]{30,50}|AIza[0-9A-Za-z_-]{30,45}|(github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Za-z0-9]{20,})|(serviceToken|ssecurity|passToken)=["'\'']?[A-Za-z0-9+/=_-]{8,}|(^|[^A-Za-z0-9_])(userId=["'\'']?[0-9]{5,15}|did=["'\'']?[0-9]{7,14})|[A-Z0-9]{5,8}-[0-9]{5,8}-[A-Z0-9]{4,6})'
-          set +e
-          grep -Eq "${PATTERN}" "${OUT}"
-          GREP_STATUS=$?
-          set -e
-          if [ "${GREP_STATUS}" -ne 1 ]; then
-            rm -f "${OUT}"
-            if [ "${GREP_STATUS}" -eq 0 ]; then
-              echo "ERROR: Secret/PII sanity check failed on chowkidaar-context.txt (matched values suppressed)."
-            else
-              echo "ERROR: Secret/PII sanity check errored (grep exit=${GREP_STATUS}); failing closed."
-            fi
-            exit 1
-          fi
-          echo "Context bundle secret/PII sanity check passed (0 hits)."
+        run: .github/scripts/build_context_bundle.sh "${RUNNER_TEMP}/chowkidaar-context.txt"
 
       - name: Upload chowkidaar-context.txt artifact
         uses: actions/upload-artifact@v7
