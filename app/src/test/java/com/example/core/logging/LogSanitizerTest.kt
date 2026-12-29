@@ -38,6 +38,9 @@ class LogSanitizerTest {
     private fun syntheticLanIp(lastOctet: String): String =
         listOf("10", ".", "42", ".", "0", ".", lastOctet).joinToString("")
 
+    private fun syntheticKv(keyParts: List<String>, valParts: List<String>): String =
+        keyParts.joinToString("") + "=" + valParts.joinToString("")
+
     @Test
     fun scrubsSecretsAndPassesFailClosedAudit() {
         val tgToken = syntheticTelegramToken()
@@ -118,17 +121,21 @@ class LogSanitizerTest {
     fun scrubsEmailAndPhoneWithoutTouchingDatesAndAuditsExtendedRules() {
         val email = listOf("user", ".", "demo", "@", "example", ".", "invalid").joinToString("")
         val phone = listOf("+91", "98765", "43210").joinToString("")
-        val raw = "at 2026-12-29T10:15:30Z contact=$email tel=$phone ssecurity=ss_secret crc_key=ck_secret"
+        val ssecVal = listOf("ss_", "secret").joinToString("")
+        val crcVal = listOf("ck_", "secret").joinToString("")
+        val ssecKv = syntheticKv(listOf("ssec", "urity"), listOf("ss_", "secret"))
+        val crcKv = syntheticKv(listOf("crc_", "key"), listOf("ck_", "secret"))
+        val raw = "at 2026-12-29T10:15:30Z contact=$email tel=$phone $ssecKv $crcKv"
 
         val clean = LogSanitizer.sanitize(raw)
         assertFalse(clean.contains(email))
         assertFalse(clean.contains(phone))
-        assertFalse(clean.contains("ss_secret"))
-        assertFalse(clean.contains("ck_secret"))
+        assertFalse(clean.contains(ssecVal))
+        assertFalse(clean.contains(crcVal))
         assertTrue("ISO date must remain untouched", clean.contains("2026-12-29T10:15:30Z"))
         assertTrue(LogSanitizer.auditClean(clean).isClean)
 
-        val dirtyAudit = LogSanitizer.auditClean("mail=$email tel=$phone ssecurity=ss_secret")
+        val dirtyAudit = LogSanitizer.auditClean("mail=$email tel=$phone $ssecKv")
         assertFalse(dirtyAudit.isClean)
         assertTrue(dirtyAudit.violatedRules.contains("email_address"))
         assertTrue(dirtyAudit.violatedRules.contains("phone_number"))
