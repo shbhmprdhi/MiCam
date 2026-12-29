@@ -126,7 +126,7 @@ jobs:
 
       - name: Build and verify chowkidaar-context.txt in RUNNER_TEMP
         shell: bash
-        run: .github/scripts/build_context_bundle.sh "${RUNNER_TEMP}/chowkidaar-context.txt"
+        run: bash .github/scripts/build_context_bundle.sh "${RUNNER_TEMP}/chowkidaar-context.txt"
 
       - name: Upload chowkidaar-context.txt artifact
         uses: actions/upload-artifact@v7

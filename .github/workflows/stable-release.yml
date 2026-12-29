@@ -167,7 +167,7 @@ jobs:
       - name: Build and verify chowkidaar-context.txt
         if: steps.signing.outputs.configured == 'true'
         shell: bash
-        run: .github/scripts/build_context_bundle.sh "${RUNNER_TEMP}/chowkidaar-context.txt"
+        run: bash .github/scripts/build_context_bundle.sh "${RUNNER_TEMP}/chowkidaar-context.txt"
 
       - name: Publish GitHub Stable Release
         if: steps.signing.outputs.configured == 'true'
