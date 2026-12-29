@@ -93,8 +93,7 @@ fun HomeScreen(
     onOpenFullControl: (String) -> Unit,
     onOpenCameraDetect: (String) -> Unit = {},
     onToggleWatch: () -> Unit = {},
-    onOpenTrace: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenTrace: () -> Unit
 ) {
     val colors = MiCamThemeTokens.colors
     val haptic = LocalHapticFeedback.current
@@ -161,7 +160,7 @@ fun HomeScreen(
                             Text(
                                 text = "$onlineCount of ${cameras.size} online · WLAN",
                                 color = colors.textSecondary,
-                                fontFamily = MonoFontFamily,
+                                fontFamily = PlusJakartaSansFontFamily,
                                 fontWeight = FontWeight.Normal,
                                 fontSize = 11.5.sp,
                                 lineHeight = 16.sp

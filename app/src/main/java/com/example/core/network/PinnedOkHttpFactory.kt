@@ -12,11 +12,18 @@ import java.util.concurrent.TimeUnit
  */
 object PinnedOkHttpFactory {
 
-    fun buildUpstreamClient(network: Network?): OkHttpClient {
+    fun buildUpstreamClient(
+        network: Network?,
+        timeoutSec: Long = 20L,
+        followRedirects: Boolean = true,
+        followSslRedirects: Boolean = true
+    ): OkHttpClient {
         val builder = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, TimeUnit.SECONDS)
+            .writeTimeout(timeoutSec, TimeUnit.SECONDS)
+            .followRedirects(followRedirects)
+            .followSslRedirects(followSslRedirects)
             .retryOnConnectionFailure(true)
 
         if (network != null) {

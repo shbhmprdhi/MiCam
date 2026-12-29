@@ -115,6 +115,12 @@ class StreamEngine(
         protocolEngine.playTestTone440Hz(cameraId)
 
     /**
+     * Labs API: read-only allowlisted query for `MISS 0x10B` (`CMD_AUDIO_FORMAT_REQ`).
+     */
+    suspend fun queryAudioFormat(cameraId: String): Result<String> =
+        protocolEngine.queryAudioFormat(cameraId)
+
+    /**
      * Pure-Android frame snapshot helper for callers (e.g., phone-only Surveillance engine).
      * Returns an unmarked ARGB_8888 bitmap from the live TextureView without adding any native deps.
      */

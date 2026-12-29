@@ -107,8 +107,8 @@ class RdtGalleryController(
             )
         }
 
-        // Batch upsert so Room stays responsive even for thousands of 1-minute clips
-        entities.chunked(250).forEach { chunk -> dao.upsertClips(chunk) }
+        // Batch upsert so Room stays responsive and preserves upload/local state across re-syncs
+        entities.chunked(250).forEach { chunk -> dao.upsertTimelineClipsPreservingUploadState(chunk) }
 
         // Detect power-cut / MISSING spans (>90s)
         val detectedGaps = RdtProtocol.detectMissingGaps(records)
@@ -265,7 +265,7 @@ class RdtGalleryController(
             if (res.isSuccess) savedCount++
         }
         if (savedCount > 0) {
-            ConnectionTraceLog.verifyOk("Gallery", "Save to Phone", "exported $savedCount clip(s) to Movies/MiCam", 1L)
+            ConnectionTraceLog.verifyOk("Gallery", "Save to Phone", "exported $savedCount clip(s) to Downloads/MiCam Archives", 1L)
             Result.success(savedCount)
         } else {
             Result.failure(IllegalStateException("No locally downloaded clips in selection. Download first."))

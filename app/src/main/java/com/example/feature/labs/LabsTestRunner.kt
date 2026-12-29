@@ -1038,9 +1038,17 @@ class LabsTestRunner(
         val encodedBurst = PureKotlinCodecs.encodePcm16ToAlaw(burst)
         val allD5 = encodedBurst.size == 160 && encodedBurst.all { (it.toInt() and 0xFF) == 0xD5 }
 
-        // 2. 440 Hz PCMA8 test tone transmission via StreamEngine (if a camera is LIVE)
+        // 2. Read-only MISS 0x10B audio format check + 440 Hz PCMA8 test tone (if a camera is LIVE)
         val liveCam = realEngine.cameraStates.value.firstOrNull { it.connectionState == ConnectionState.LIVE }
         val toneSkipped = liveCam == null
+        val format0x10bNote: String = if (liveCam != null) {
+            streamEngine.queryAudioFormat(liveCam.id).fold(
+                onSuccess = { msg -> msg },
+                onFailure = { err -> "ERR(${err.message})" }
+            )
+        } else {
+            "skipped(no LIVE cam)"
+        }
         val toneResult: Pair<Boolean, String> = if (liveCam != null) {
             streamEngine.run440HzToneTest(liveCam.id).fold(
                 onSuccess = { msg -> true to "440Hz=${msg}" },
@@ -1087,10 +1095,11 @@ class LabsTestRunner(
             title = spec.title,
             status = status,
             elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
-            summary = "0x0000→0x${silenceEncoded.toString(16).uppercase()} burstOK=$allD5 | ${toneResult.second} | $micPeakNote",
+            summary = "0x0000→0x${silenceEncoded.toString(16).uppercase()} burstOK=$allD5 | 0x10B=$format0x10bNote | ${toneResult.second} | $micPeakNote",
             metrics = mapOf(
                 "alaw_silence_hex" to "0x${silenceEncoded.toString(16).uppercase()}",
                 "burst_all_d5" to allD5.toString(),
+                "audio_format_0x10b" to format0x10bNote,
                 "tone_440hz_ok" to toneResult.first.toString(),
                 "tone_440hz_skipped" to toneSkipped.toString(),
                 "screech_detected" to screechDetected.toString()

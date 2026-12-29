@@ -113,4 +113,25 @@ class LogSanitizerTest {
         assertTrue(audit.violatedRules.contains("telegram_chat_id"))
         assertFalse(audit.violatedRules.joinToString(",").contains("TEST_"))
     }
+
+    @Test
+    fun scrubsEmailAndPhoneWithoutTouchingDatesAndAuditsExtendedRules() {
+        val email = listOf("user", ".", "demo", "@", "example", ".", "invalid").joinToString("")
+        val phone = listOf("+91", "98765", "43210").joinToString("")
+        val raw = "at 2026-12-29T10:15:30Z contact=$email tel=$phone ssecurity=ss_secret crc_key=ck_secret"
+
+        val clean = LogSanitizer.sanitize(raw)
+        assertFalse(clean.contains(email))
+        assertFalse(clean.contains(phone))
+        assertFalse(clean.contains("ss_secret"))
+        assertFalse(clean.contains("ck_secret"))
+        assertTrue("ISO date must remain untouched", clean.contains("2026-12-29T10:15:30Z"))
+        assertTrue(LogSanitizer.auditClean(clean).isClean)
+
+        val dirtyAudit = LogSanitizer.auditClean("mail=$email tel=$phone ssecurity=ss_secret")
+        assertFalse(dirtyAudit.isClean)
+        assertTrue(dirtyAudit.violatedRules.contains("email_address"))
+        assertTrue(dirtyAudit.violatedRules.contains("phone_number"))
+        assertTrue(dirtyAudit.violatedRules.contains("ssecurity"))
+    }
 }

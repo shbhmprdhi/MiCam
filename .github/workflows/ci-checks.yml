@@ -44,7 +44,7 @@ jobs:
               ('github_pat', re.compile(r'\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b')),
               ('private_key_block', re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')),
               ('credential_kv_literal', re.compile(r'(?:serviceToken|ssecurity|passToken)=["\']?[A-Za-z0-9+/=_-]{8,}')),
-              ('raw_numeric_device_or_user_id', re.compile(r'(?<![A-Za-z0-9_])(?:userId=["\']?\d{6,15}|did=["\']?\d{8,14})')),
+              ('raw_numeric_device_or_user_id', re.compile(r'(?<![A-Za-z0-9_])(?:"?(?:userId|cUserId)"?\s*[:=]\s*"?\d{6,15}|"?did"?\s*[:=]\s*"?\d{8,14})')),
               ('telegram_chat_id', re.compile(r'(?<!\d)-100\d{7,15}\b')),
               ('p2p_uid', re.compile(r'\b[A-Z0-9]{5,8}-\d{5,8}-[A-Z0-9]{4,6}\b')),
               ('private_lan_ip', re.compile(r'\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b')),

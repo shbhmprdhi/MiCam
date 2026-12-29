@@ -93,7 +93,6 @@ import com.example.core.labs.ManualPromptState
 import com.example.core.labs.ManualPromptVerdict
 import com.example.core.protocol.RdtAllowlist
 import com.example.ui.components.HairlineCard
-import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.theme.MiCamThemeTokens
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.SansFontFamily
@@ -119,8 +118,7 @@ fun LabsScreen(
     onToggleMuteChime: (Boolean) -> Unit = {},
     onCopyReport: () -> Unit,
     onShareReportTxt: () -> Unit,
-    onTestRdtCommand: (Int) -> Unit,
-    onOpenSettings: () -> Unit
+    onTestRdtCommand: (Int) -> Unit
 ) {
     val colors = MiCamThemeTokens.colors
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -189,7 +187,6 @@ fun LabsScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    ProfileAvatarButton(onClick = onOpenSettings)
                 }
             }
 

@@ -2,6 +2,7 @@ package com.example.core.stream
 
 import com.example.core.protocol.PureKotlinCodecs
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.tanh
 
@@ -9,6 +10,7 @@ enum class AlarmPreset(val id: String, val label: String, val subtitle: String) 
     KLAXON_HILO("klaxon_hilo", "Klaxon Hi-Lo", "680 ↔ 1,020 Hz horn"),
     SECURITY_WAIL("security_wail", "Security Wail", "650 ↔ 1,350 Hz siren"),
     STROBE_ALERT("strobe_alert", "Strobe Alert", "900 + 1,180 Hz double-pulse"),
+    PURE_1000HZ("pure_1000hz", "1 kHz Test", "Pure 1,000 Hz steady sine"),
     CUSTOM("custom", "Custom Tone", "Loaded audio file")
 }
 
@@ -25,12 +27,20 @@ object AlarmAndToneSynthesizer {
     const val FRAME_DURATION_MS = 20L
     const val MIN_ALARM_SEC = 3
     const val MAX_ALARM_SEC = 10
-    const val ALARM_COOLDOWN_MS = 5_000L
+    const val ALARM_COOLDOWN_MS = 2_000L
+    const val ALAW_SILENCE_BYTE: Byte = 0xD5.toByte()
+    private const val TWO_PI = 2.0 * PI
 
     // Peak strictly capped at 75% (-2.5 dBFS) to protect small camera speaker coils
     const val MAX_AMPLITUDE_RATIO = 0.75
     const val MAX_PCM_PEAK = (32767.0 * MAX_AMPLITUDE_RATIO).toInt() // 24575
     const val FADE_MS = 20
+
+    /**
+     * Generates silent ITU-T G.711 A-law (`0xD5`) 160-byte frames for pre-buffering the camera FIFO.
+     */
+    fun buildSilenceFrames(count: Int): List<ByteArray> =
+        if (count <= 0) emptyList() else List(count) { ByteArray(FRAME_SAMPLES) { ALAW_SILENCE_BYTE } }
 
     /**
      * Generates a clean 440 Hz PCMA8 test tone packaged into 160-byte frames (20 ms each).
@@ -47,6 +57,7 @@ object AlarmAndToneSynthesizer {
             val sample = sin(phase) * env * 0.55 * 32767.0
             pcm[i] = sample.toInt().coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
             phase += phaseInc
+            if (phase >= TWO_PI) phase -= TWO_PI
         }
         return chunkPcmToAlawFrames(pcm)
     }
@@ -60,8 +71,30 @@ object AlarmAndToneSynthesizer {
             AlarmPreset.KLAXON_HILO -> generateKlaxonHiLoPcm(clampedSec)
             AlarmPreset.SECURITY_WAIL -> generateSecurityWailPcm(clampedSec)
             AlarmPreset.STROBE_ALERT -> generateStrobeAlertPcm(clampedSec)
+            AlarmPreset.PURE_1000HZ -> generatePureSinePcm(clampedSec, freqHz = 1_000.0)
             AlarmPreset.CUSTOM -> generateKlaxonHiLoPcm(clampedSec)
         }
+    }
+
+    /**
+     * Pure steady sine wave diagnostic tone (zero harmonics, zero sweep, zero clipping)
+     * for isolating synthesis vs. transport/FIFO jitter on the physical camera speaker.
+     */
+    fun generatePureSinePcm(durationSec: Int, freqHz: Double = 1_000.0): ShortArray {
+        val totalSamples = durationSec.coerceIn(1, MAX_ALARM_SEC) * SAMPLE_RATE_HZ
+        val fadeSamples = (FADE_MS * SAMPLE_RATE_HZ) / 1000
+        val amp = (MAX_PCM_PEAK * 0.85).toInt()
+        val pcm = ShortArray(totalSamples)
+        var phase = 0.0
+        val phaseInc = TWO_PI * freqHz / SAMPLE_RATE_HZ.toDouble()
+        for (i in 0 until totalSamples) {
+            val env = raisedCosineEnvelope(i, totalSamples, fadeSamples)
+            pcm[i] = (sin(phase) * env * amp).toInt()
+                .coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
+            phase += phaseInc
+            if (phase >= TWO_PI) phase -= TWO_PI
+        }
+        return pcm
     }
 
     /**
@@ -73,21 +106,25 @@ object AlarmAndToneSynthesizer {
         val totalSamples = durationSec * SAMPLE_RATE_HZ
         val stepSamples = (400 * SAMPLE_RATE_HZ) / 1000 // 400 ms per tone
         val fadeSamples = (FADE_MS * SAMPLE_RATE_HZ) / 1000
-        val norm = tanh(1.35)
+        val norm = tanh(1.1)
         val pcm = ShortArray(totalSamples)
         var phase = 0.0
         for (i in 0 until totalSamples) {
             val stepIdx = i / stepSamples
             val posInStep = i % stepSamples
             val freqHz = if (stepIdx % 2 == 0) 680.0 else 1_020.0
-            phase += 2.0 * PI * freqHz / SAMPLE_RATE_HZ.toDouble()
-            // Gentle 2nd + 3rd harmonic warmth (horn character without square-wave harshness)
-            val rich = sin(phase) + 0.28 * sin(2.0 * phase) + 0.14 * sin(3.0 * phase)
-            val soft = tanh(rich * 0.95) / norm
-            val stepEnv = envelope(posInStep, stepSamples, (8 * SAMPLE_RATE_HZ) / 1000)
-            val globalEnv = envelope(i, totalSamples, fadeSamples)
+            // Gentle band-limited 2nd + 3rd harmonic warmth (tapered well below 4 kHz Nyquist)
+            val h2 = 0.24 * nyquistTaper(2.0 * freqHz)
+            val h3 = 0.10 * nyquistTaper(3.0 * freqHz)
+            val raw = sin(phase) + h2 * sin(2.0 * phase) + h3 * sin(3.0 * phase)
+            val maxSum = 1.0 + h2 + h3
+            val soft = tanh((raw / maxSum) * 1.1) / norm
+            val stepEnv = raisedCosineEnvelope(posInStep, stepSamples, (8 * SAMPLE_RATE_HZ) / 1000)
+            val globalEnv = raisedCosineEnvelope(i, totalSamples, fadeSamples)
             pcm[i] = (soft * stepEnv * globalEnv * MAX_PCM_PEAK).toInt()
                 .coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
+            phase += TWO_PI * freqHz / SAMPLE_RATE_HZ.toDouble()
+            if (phase >= TWO_PI) phase -= TWO_PI
         }
         return pcm
     }
@@ -95,6 +132,7 @@ object AlarmAndToneSynthesizer {
     /**
      * `Security Wail`:
      * Continuous slow sweeping 650 Hz <-> 1,350 Hz siren (1.2 s rise, 0.6 s fall, zero chirpy gaps).
+     * Harmonics taper smoothly below the 4 kHz Nyquist limit to prevent metallic aliasing warble.
      */
     private fun generateSecurityWailPcm(durationSec: Int): ShortArray {
         val totalSamples = durationSec * SAMPLE_RATE_HZ
@@ -102,7 +140,6 @@ object AlarmAndToneSynthesizer {
         val fallSamples = (600 * SAMPLE_RATE_HZ) / 1000
         val cycleLen = riseSamples + fallSamples
         val fadeSamples = (FADE_MS * SAMPLE_RATE_HZ) / 1000
-        val norm = tanh(1.25)
         val pcm = ShortArray(totalSamples)
         var phase = 0.0
         for (i in 0 until totalSamples) {
@@ -113,12 +150,15 @@ object AlarmAndToneSynthesizer {
                 1.0 - ((pos - riseSamples).toDouble() / fallSamples.toDouble())
             }
             val freqHz = 650.0 + (1_350.0 - 650.0) * normSweep
-            phase += 2.0 * PI * freqHz / SAMPLE_RATE_HZ.toDouble()
-            val rich = sin(phase) + 0.20 * sin(2.0 * phase) + 0.08 * sin(3.0 * phase)
-            val soft = tanh(rich) / norm
-            val globalEnv = envelope(i, totalSamples, fadeSamples)
-            pcm[i] = (soft * globalEnv * MAX_PCM_PEAK).toInt()
+            val h2 = 0.16 * nyquistTaper(2.0 * freqHz, fadeStart = 1_900.0, cutoff = 2_600.0)
+            val h3 = 0.06 * nyquistTaper(3.0 * freqHz, fadeStart = 1_900.0, cutoff = 2_600.0)
+            val raw = sin(phase) + h2 * sin(2.0 * phase) + h3 * sin(3.0 * phase)
+            val normalized = raw / (1.0 + h2 + h3)
+            val globalEnv = raisedCosineEnvelope(i, totalSamples, fadeSamples)
+            pcm[i] = (normalized * globalEnv * MAX_PCM_PEAK).toInt()
                 .coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
+            phase += TWO_PI * freqHz / SAMPLE_RATE_HZ.toDouble()
+            if (phase >= TWO_PI) phase -= TWO_PI
         }
         return pcm
     }
@@ -134,12 +174,13 @@ object AlarmAndToneSynthesizer {
         val longPause = (220 * SAMPLE_RATE_HZ) / 1000
         val cycleLen = onSamples + shortGap + onSamples + longPause // 800 ms cycle
         val fadeSamples = (FADE_MS * SAMPLE_RATE_HZ) / 1000
-        val norm = tanh(1.2)
+        val norm = tanh(1.1)
         val pcm = ShortArray(totalSamples)
         var p1 = 0.0
         var p2 = 0.0
-        val inc1 = 2.0 * PI * 900.0 / SAMPLE_RATE_HZ.toDouble()
-        val inc2 = 2.0 * PI * 1_180.0 / SAMPLE_RATE_HZ.toDouble()
+        val inc1 = TWO_PI * 900.0 / SAMPLE_RATE_HZ.toDouble()
+        val inc2 = TWO_PI * 1_180.0 / SAMPLE_RATE_HZ.toDouble()
+        val h2Weight = 0.12 * nyquistTaper(2.0 * 900.0)
         for (i in 0 until totalSamples) {
             val pos = i % cycleLen
             val pulsePos = when {
@@ -152,16 +193,34 @@ object AlarmAndToneSynthesizer {
                 pcm[i] = 0
                 continue
             }
-            p1 += inc1
-            p2 += inc2
-            val chord = 0.55 * sin(p1) + 0.45 * sin(p2) + 0.12 * sin(2.0 * p1)
+            val chord = (0.55 * sin(p1) + 0.45 * sin(p2) + h2Weight * sin(2.0 * p1)) / (1.0 + h2Weight)
             val soft = tanh(chord * 1.1) / norm
-            val pulseEnv = envelope(pulsePos, onSamples, (10 * SAMPLE_RATE_HZ) / 1000)
-            val globalEnv = envelope(i, totalSamples, fadeSamples)
+            val pulseEnv = raisedCosineEnvelope(pulsePos, onSamples, (10 * SAMPLE_RATE_HZ) / 1000)
+            val globalEnv = raisedCosineEnvelope(i, totalSamples, fadeSamples)
             pcm[i] = (soft * pulseEnv * globalEnv * MAX_PCM_PEAK).toInt()
                 .coerceIn(-MAX_PCM_PEAK, MAX_PCM_PEAK).toShort()
+            p1 += inc1
+            if (p1 >= TWO_PI) p1 -= TWO_PI
+            p2 += inc2
+            if (p2 >= TWO_PI) p2 -= TWO_PI
         }
         return pcm
+    }
+
+    /**
+     * Smooth raised-cosine roll-off keeping harmonics safely below the 4 kHz Nyquist limit.
+     */
+    private fun nyquistTaper(
+        harmonicHz: Double,
+        fadeStart: Double = 2_400.0,
+        cutoff: Double = 3_400.0
+    ): Double = when {
+        harmonicHz <= fadeStart -> 1.0
+        harmonicHz >= cutoff -> 0.0
+        else -> {
+            val t = (harmonicHz - fadeStart) / (cutoff - fadeStart)
+            0.5 * (1.0 + cos(PI * t))
+        }
     }
 
     fun generateSecuritySirenFrames(
@@ -232,11 +291,15 @@ object AlarmAndToneSynthesizer {
         return if ((a and 0x80) != 0) t.toShort() else (-t).toShort()
     }
 
-    private fun envelope(index: Int, total: Int, fadeSamples: Int): Double {
+    private fun envelope(index: Int, total: Int, fadeSamples: Int): Double =
+        raisedCosineEnvelope(index, total, fadeSamples)
+
+    private fun raisedCosineEnvelope(index: Int, total: Int, fadeSamples: Int): Double {
         if (fadeSamples <= 0 || total <= 0) return 1.0
         val fadeIn = (index.toDouble() / fadeSamples.toDouble()).coerceIn(0.0, 1.0)
         val fadeOut = ((total - 1 - index).toDouble() / fadeSamples.toDouble()).coerceIn(0.0, 1.0)
-        return minOf(fadeIn, fadeOut)
+        val linear = minOf(fadeIn, fadeOut)
+        return 0.5 * (1.0 - cos(PI * linear))
     }
 
     fun chunkPcmToAlawFrames(pcm: ShortArray): List<ByteArray> {

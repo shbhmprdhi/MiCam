@@ -46,18 +46,24 @@ class Cs2Connection private constructor(
     private val seqCh3 = AtomicInteger(0)
 
     private val ackQueue = ArrayBlockingQueue<Int>(64)
-    private val channels = arrayOf(
-        Cs2DataChannel(pushSize = 256, popSize = 256), // 0: commands
-        Cs2DataChannel(pushSize = 256, popSize = 256), // 1: RDT
-        Cs2DataChannel(pushSize = 256, popSize = 256)  // 2: media RX
-    )
-
     val highWatermark = AtomicLong(0L)
     val reordered = AtomicLong(0L)
     val dropped = AtomicLong(0L)
     val received = AtomicLong(0L)
     val sent = AtomicLong(0L)
     val liveRttMs = AtomicInteger(0)
+    private val maxAudioWriteNs = AtomicLong(0L)
+    private val maxAudioLockWaitNs = AtomicLong(0L)
+    private val channels = arrayOf(
+        Cs2DataChannel(pushSize = 256, popSize = 256), // 0: commands
+        Cs2DataChannel(pushSize = 256, popSize = 256), // 1: RDT
+        Cs2DataChannel(
+            pushSize = 256,
+            popSize = 256,
+            dropOldestOnFull = true,
+            onOverflowDrop = { dropped.incrementAndGet() }
+        ) // 2: media RX
+    )
     private val lastPingSentNs = AtomicLong(0L)
     val lastRxHeader = AtomicReference("")
     val lastTxHeader = AtomicReference("")
@@ -101,13 +107,12 @@ class Cs2Connection private constructor(
                         val channel = channels[ch]
                         val payload = buf.copyOfRange(8, n)
 
+                        val now = System.currentTimeMillis()
+                        if (now >= keepAliveDeadlineMs) {
+                            sendKeepalivePing()
+                            keepAliveDeadlineMs = now + 1000L
+                        }
                         if (isTcp) {
-                            // Official Mi Home app sends PING every ~1s on CS2+TCP
-                            val now = System.currentTimeMillis()
-                            if (now >= keepAliveDeadlineMs) {
-                                sendKeepalivePing()
-                                keepAliveDeadlineMs = now + 1000L
-                            }
                             channel.push(payload)
                         } else {
                             val seq = MissWireCodec.readBe16(buf, 6)
@@ -160,15 +165,43 @@ class Cs2Connection private constructor(
         }
     }
 
-    private fun sendRaw(bytes: ByteArray) {
-        writeLock.withLock {
-            val count = sent.incrementAndGet()
-            if (count <= 4L || count % 512L == 0L) {
-                lastTxHeader.set(ConnectionTraceLog.hexPrefix(bytes, 0, bytes.size, 8))
+    private fun sendRaw(bytes: ByteArray, trackAudioTiming: Boolean = false) {
+        val lockStartNs = if (trackAudioTiming) System.nanoTime() else 0L
+        writeLock.lock()
+        try {
+            if (trackAudioTiming) {
+                val waitNs = (System.nanoTime() - lockStartNs).coerceAtLeast(0L)
+                updateMax(maxAudioLockWaitNs, waitNs)
             }
+            val writeStartNs = if (trackAudioTiming) System.nanoTime() else 0L
             transport.writeFrame(bytes)
+            if (trackAudioTiming) {
+                val writeNs = (System.nanoTime() - writeStartNs).coerceAtLeast(0L)
+                updateMax(maxAudioWriteNs, writeNs)
+            }
+        } finally {
+            writeLock.unlock()
+        }
+        val count = sent.incrementAndGet()
+        if (count <= 4L || count % 512L == 0L) {
+            lastTxHeader.set(ConnectionTraceLog.hexPrefix(bytes, 0, bytes.size, 8))
         }
     }
+
+    private fun updateMax(target: AtomicLong, value: Long) {
+        while (true) {
+            val cur = target.get()
+            if (value <= cur || target.compareAndSet(cur, value)) break
+        }
+    }
+
+    fun resetAudioWriteStats() {
+        maxAudioWriteNs.set(0L)
+        maxAudioLockWaitNs.set(0L)
+    }
+
+    fun audioWriteStatsMs(): Pair<Double, Double> =
+        (maxAudioWriteNs.get() / 1_000_000.0) to (maxAudioLockWaitNs.get() / 1_000_000.0)
 
     fun sendKeepalivePing() {
         val nowNs = System.nanoTime()
@@ -259,7 +292,7 @@ class Cs2Connection private constructor(
     fun writePacket(hdr: ByteArray, payload: ByteArray) {
         val seq = seqCh3.getAndIncrement() and 0xFFFF
         val req = MissWireCodec.marshalMediaPacket(seq, hdr, payload)
-        sendRaw(req)
+        sendRaw(req, trackAudioTiming = true)
     }
 
     override fun close() {
@@ -504,7 +537,9 @@ class Cs2Connection private constructor(
  */
 class Cs2DataChannel(
     private val pushSize: Int,
-    popSize: Int
+    popSize: Int,
+    private val dropOldestOnFull: Boolean = false,
+    private val onOverflowDrop: () -> Unit = {}
 ) {
     private val queue = ArrayBlockingQueue<ByteArray>(popSize.coerceAtLeast(1))
     private val closed = AtomicBoolean(false)
@@ -539,7 +574,13 @@ class Cs2DataChannel(
             cursor += waitSize
             waitSize = 0
             if (!queue.offer(frame)) {
-                throw IOException("CS2 channel pop buffer full")
+                if (dropOldestOnFull) {
+                    queue.poll()
+                    queue.offer(frame)
+                    onOverflowDrop()
+                } else {
+                    throw IOException("CS2 channel pop buffer full")
+                }
             }
         }
 

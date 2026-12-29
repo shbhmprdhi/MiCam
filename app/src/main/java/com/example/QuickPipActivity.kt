@@ -42,9 +42,9 @@ import kotlinx.coroutines.launch
 class QuickPipActivity : Activity() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var targetDid: String = ""
-    private var resolvedCameraId: String? = null
-    private var isMuted: Boolean = true
+    @Volatile private var targetDid: String = ""
+    @Volatile private var resolvedCameraId: String? = null
+    @Volatile private var isMuted: Boolean = true
     private var handedOffTo2K: Boolean = false
     private var hasEnteredPip: Boolean = false
     private var isCurrentlyInPip: Boolean = false
@@ -237,7 +237,7 @@ class QuickPipActivity : Activity() {
                     textureView.height.coerceAtLeast(360)
                 )
             }
-            observeFirstCleanFrame(did, camId, camTitle)
+            observeFirstCleanFrame(did, camId, camTitle, requireFreshRender = !isInitial)
         }
     }
 
@@ -253,20 +253,26 @@ class QuickPipActivity : Activity() {
                 fastSnap.cameras.firstOrNull { it.did == expectedDid || it.id == expectedDid }?.displayName ?: expectedDid
             )
             app.repository.getDecoderLadder(camId).bindSurface(surface, w.coerceAtLeast(640), h.coerceAtLeast(360))
-            observeFirstCleanFrame(expectedDid, camId, camTitle)
+            observeFirstCleanFrame(expectedDid, camId, camTitle, requireFreshRender = false)
         }
     }
 
     private fun observeFirstCleanFrame(
         expectedDid: String,
         camId: String,
-        camTitle: String
+        camTitle: String,
+        requireFreshRender: Boolean
     ) {
         val app = application as MiCamApp
         frameObserverJob?.cancel()
         frameObserverJob = scope.launch {
-            app.repository.getDecoderLadder(camId).state.firstOrNull { it.isRendering }?.let {
-                if (targetDid == expectedDid) {
+            val stateFlow = app.repository.getDecoderLadder(camId).state
+            if (requireFreshRender && stateFlow.value.isRendering) {
+                // Wait for the previous camera/decoder cycle to clear before accepting a new frame
+                stateFlow.firstOrNull { !it.isRendering }
+            }
+            stateFlow.firstOrNull { it.isRendering }?.let {
+                if (targetDid == expectedDid && resolvedCameraId == camId) {
                     runOnUiThread {
                         badgeView.text = "$camTitle · 360p"
                         textureView.animate().alpha(1f).setDuration(180L).start()

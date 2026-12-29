@@ -658,6 +658,45 @@ class Cs2MissClient(
         }
     }
 
+    fun resetAudioWriteTelemetry() {
+        conn?.resetAudioWriteStats()
+    }
+
+    /** Returns `(maxSocketWriteMs, maxWriteLockWaitMs)` for outgoing `ch=3` audio writes. */
+    fun audioWriteMaxStatsMs(): Pair<Double, Double> =
+        conn?.audioWriteStatsMs() ?: (0.0 to 0.0)
+
+    /**
+     * Read-only allowlisted query of `MISS 0x10B` (`CMD_AUDIO_FORMAT_REQ` -> `0x10C`)
+     * so Labs can verify the camera's expected speaker sample rate, codec, and frame size.
+     */
+    fun queryAudioFormat(): Result<String> {
+        if (!authVerified.get()) {
+            return Result.failure(IllegalStateException("awaiting MISS 0x101 auth"))
+        }
+        val startedMs = System.currentTimeMillis()
+        return runCatching {
+            ConnectionTraceLog.info(TraceTag.MISS, "$cameraName: TX 0x10B audio_format_req (read-only)")
+            val reply = sendCommand(
+                op = MissCommands.CMD_AUDIO_FORMAT_REQ,
+                bodyJson = "",
+                expectedOp = MissCommands.CMD_AUDIO_FORMAT_RES
+            ) ?: throw TimeoutException("no 0x10C reply received")
+            val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+            val bodyBytes = reply.second
+            val ascii = String(bodyBytes, Charsets.UTF_8)
+                .replace(Regex("[^\\x20-\\x7E]"), ".")
+                .take(180)
+            val hex = ConnectionTraceLog.hexPrefix(bodyBytes, 0, bodyBytes.size, 32)
+            val summary = "op=0x${reply.first.toString(16).uppercase()} len=${bodyBytes.size}B raw=\"$ascii\" hex=$hex"
+            ConnectionTraceLog.verifyOk(cameraName, "Audio format (0x10B)", summary, elapsed)
+            summary
+        }.onFailure { err ->
+            val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+            ConnectionTraceLog.warn(TraceTag.MISS, "$cameraName: 0x10B audio format query failed (${elapsed}ms): ${err.message}")
+        }
+    }
+
     private fun isSocketClosedError(t: Throwable): Boolean {
         val m = (t.message ?: "").lowercase()
         return t is java.io.EOFException ||

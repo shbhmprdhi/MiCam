@@ -35,7 +35,6 @@ import com.example.core.telegram.VaultRecoveryManifest
 import com.example.core.telegram.VaultState
 import com.example.feature.backup.TelegramSetupWizard
 import com.example.feature.backup.VaultDashboardView
-import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.theme.MiCamThemeTokens
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.SansFontFamily
@@ -75,8 +74,7 @@ fun BackupScreen(
     onClearStagingCache: () -> Unit,
     onRunSmokeTest: () -> Unit,
     onUpdateSettings: (protectContent: Boolean?, stagingCapMb: Int?, autoSync: Boolean?, syncWindow: com.example.core.data.datastore.SyncWindow?) -> Unit,
-    onLogoutDisconnect: (clearLocalBackupStatus: Boolean) -> Unit,
-    onOpenSettings: () -> Unit
+    onLogoutDisconnect: (clearLocalBackupStatus: Boolean) -> Unit
 ) {
     val colors = MiCamThemeTokens.colors
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -125,7 +123,6 @@ fun BackupScreen(
                             fontSize = 10.sp
                         )
                     }
-                    ProfileAvatarButton(onClick = onOpenSettings)
                 }
             }
 

@@ -8,7 +8,7 @@
     <string name="tab_labs">Labs</string>
     <string name="cd_watch_settings">Open surveillance settings</string>
     <string name="cd_night_watch_dim">Enable OLED night-watch dim mode</string>
-    <string name="onboarding_headline">Chowkidaar</string>
+    <string name="onboarding_headline">MiCam</string>
     <string name="onboarding_subtitle">Local-WLAN-first 2K monitoring and ₹0 Telegram archival for your Xiaomi MJSXJ18CM cameras.</string>
     <string name="settings_title">Settings</string>
     <string name="open_label">Open</string>
@@ -24,7 +24,7 @@
     <string name="trace_title">Connection Trace</string>
     <string name="cd_open_trace">Open live connection trace log</string>
     <string name="cd_profile_avatar">Open Settings</string>
-    <string name="cd_camera_logo">Chowkidaar 2K camera logo</string>
+    <string name="cd_camera_logo">MiCam 2K camera logo</string>
     <string name="cd_mute_toggle">Toggle audio mute</string>
     <string name="cd_expand_view">Open 2K landscape view</string>
     <string name="cd_enter_pip">Enter picture-in-picture mode</string>
@@ -32,7 +32,7 @@
     <string name="cd_back">Navigate back</string>
     <string name="cd_stats_overlay">Toggle Stats for Nerds overlay</string>
     <string name="auth_browser_cta">Continue in Browser (Google / Xiaomi)</string>
-    <string name="auth_browser_hint">Opens account.xiaomi.com in Chrome (Google sign-in when offered, Passkeys, no password needed in Chowkidaar). Xiaomi issues your account session for CS2 streams.</string>
+    <string name="auth_browser_hint">Opens account.xiaomi.com in Chrome (Google sign-in when offered, Passkeys, no password needed in MiCam). Xiaomi issues your account session for CS2 streams.</string>
     <string name="auth_waiting_title">Waiting for confirmation in Chrome…</string>
     <string name="auth_completing_title">Completing sign-in with Xiaomi…</string>
     <string name="auth_reopen_chrome">Re-open Chrome</string>

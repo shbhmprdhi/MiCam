@@ -236,4 +236,53 @@ class LabsAndDecoderGateTest {
         out.write(payload)
         return out.toByteArray()
     }
+
+    @Test
+    fun buildReportText_retainsNewestEventsWhenExceeding60Kb() {
+        val report = LabRunReport(
+            runId = "run-tail-test",
+            startedAtIso = "2026-12-29T00:00:00Z",
+            finishedAtIso = "2026-12-29T00:00:10Z",
+            durationMs = 10_000L,
+            aborted = false,
+            soakDurationSec = 10,
+            passCount = 0,
+            failCount = 0,
+            skippedCount = 0,
+            notRunCount = 0,
+            subTestResults = emptyList(),
+            finalTelemetry = LabLiveTelemetry(),
+            bottlenecks = emptyList()
+        )
+        val env = LabReportExporter.EnvironmentInfo(
+            phoneManufacturer = "Test",
+            phoneModel = "Device",
+            androidRelease = "16",
+            androidSdkInt = 36,
+            buildId = "TEST",
+            appVersionName = "1.0",
+            appVersionCode = 1L,
+            softApInterface = "wlan1",
+            softApSubnet = "<LAN_SUBNET>",
+            upstreamLabel = "Cellular",
+            upstreamValidated = true,
+            cameras = emptyList()
+        )
+        val padding = "x".repeat(180)
+        val events = (1..420).map { idx ->
+            com.example.core.protocol.TraceEntry(
+                seq = idx.toLong(),
+                timestamp = "10:00:%02d".format(idx % 60),
+                tag = com.example.core.protocol.TraceTag.VERIFY,
+                level = com.example.core.protocol.TraceLevel.INFO,
+                message = "EVT_%04d %s".format(idx, padding)
+            )
+        }
+
+        val txt = LabReportExporter.buildReportText(report, env, events)
+        assertTrue(txt.contains("older/overflow event lines omitted"))
+        assertFalse("Oldest event should be evicted", txt.contains("EVT_0001"))
+        assertTrue("Newest event must be retained", txt.contains("EVT_0420"))
+        assertTrue("Notice must precede retained tail events", txt.indexOf("omitted") < txt.indexOf("EVT_0420"))
+    }
 }

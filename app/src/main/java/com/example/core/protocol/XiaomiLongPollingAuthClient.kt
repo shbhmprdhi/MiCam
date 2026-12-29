@@ -434,7 +434,7 @@ class XiaomiLongPollingAuthClient(
                 )
                 val notif = androidx.core.app.NotificationCompat.Builder(appCtx, AUTH_RETURN_CHANNEL_ID)
                     .setSmallIcon(com.example.R.mipmap.ic_launcher)
-                    .setContentTitle("Signed in — tap to return to Chowkidaar")
+                    .setContentTitle("Signed in — tap to return to MiCam")
                     .setContentText("Your Xiaomi session is ready.")
                     .setAutoCancel(true)
                     .setTimeoutAfter(15_000L)

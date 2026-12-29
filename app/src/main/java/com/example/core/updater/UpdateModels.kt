@@ -131,7 +131,7 @@ object StableUpdateSelector {
             UpdateCandidate(
                 versionName = manifest.versionName,
                 versionCode = manifest.versionCode,
-                apkName = manifest.apkName.ifBlank { "Chowkidaar-v${manifest.versionName}.apk" },
+                apkName = manifest.apkName.ifBlank { "MiCam-v${manifest.versionName}.apk" },
                 downloadUrl = manifest.downloadUrl,
                 sha256 = manifest.sha256.lowercase(),
                 sizeBytes = manifest.sizeBytes,

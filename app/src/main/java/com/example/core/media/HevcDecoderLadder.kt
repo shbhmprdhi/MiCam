@@ -178,7 +178,10 @@ class HevcDecoderLadder(
         Thread(runnable, "hevc-dec-$label").apply { isDaemon = true }
     }
     private val decoderDispatcher = executor.asCoroutineDispatcher()
-    private val commandChannel = Channel<DecoderCmd>(capacity = Channel.UNLIMITED)
+    private val commandChannel = Channel<DecoderCmd>(capacity = CONTROL_QUEUE_CAPACITY)
+    private val frameQueueLock = Any()
+    private val frameQueue = ArrayDeque<DecoderCmd.FeedFrame>()
+    private val drainScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // State exclusively owned & mutated by the single decoder actor thread:
     private var codec: MediaCodec? = null
@@ -253,6 +256,7 @@ class HevcDecoderLadder(
         data class DetachSurface(val expectedSurface: Surface?) : DecoderCmd()
         data class NotifyStreamGap(val reason: String) : DecoderCmd()
         data class FeedFrame(val data: ByteArray, val ptsUs: Long, val isIdr: Boolean) : DecoderCmd()
+        data object DrainFrames : DecoderCmd()
         data class StartOnSurface(val surface: Surface?, val width: Int, val height: Int, val csd0: ByteArray?) : DecoderCmd()
         data class WatchdogTick(val generation: Long) : DecoderCmd()
         data class QualityVerifyTimeout(val generationLabel: String, val width: Int, val height: Int) : DecoderCmd()
@@ -311,7 +315,30 @@ class HevcDecoderLadder(
             return
         }
         val isIrap = HevcAnnexBParser.containsIrap(frame)
-        commandChannel.trySend(DecoderCmd.FeedFrame(frame, ptsUs, isIrap))
+        val cmd = DecoderCmd.FeedFrame(frame, ptsUs, isIrap)
+        synchronized(frameQueueLock) {
+            if (frameQueue.size >= MAX_FRAME_QUEUE_CAPACITY) {
+                val dropIdx = frameQueue.indexOfFirst { !it.isIdr }
+                if (dropIdx >= 0) {
+                    frameQueue.removeAt(dropIdx)
+                } else {
+                    frameQueue.removeFirst()
+                }
+                droppedFramesCount++
+            }
+            frameQueue.addLast(cmd)
+        }
+        if (drainScheduled.compareAndSet(false, true)) {
+            if (commandChannel.trySend(DecoderCmd.DrainFrames).isFailure) {
+                drainScheduled.set(false)
+            }
+        }
+    }
+
+    private fun clearQueuedFrames() {
+        synchronized(frameQueueLock) {
+            frameQueue.clear()
+        }
     }
 
     fun startOnSurface(surface: Surface?, width: Int, height: Int, csd0: ByteArray?) {
@@ -350,6 +377,30 @@ class HevcDecoderLadder(
             is DecoderCmd.DetachSurface -> handleDetachSurface(cmd.expectedSurface)
             is DecoderCmd.NotifyStreamGap -> handleNotifyStreamGap(cmd.reason)
             is DecoderCmd.FeedFrame -> handleFeedFrame(cmd.data, cmd.ptsUs, cmd.isIdr)
+            is DecoderCmd.DrainFrames -> {
+                val next: DecoderCmd.FeedFrame?
+                val hasMore: Boolean
+                synchronized(frameQueueLock) {
+                    next = if (frameQueue.isNotEmpty()) frameQueue.removeFirst() else null
+                    hasMore = frameQueue.isNotEmpty()
+                }
+                if (next != null) {
+                    handleFeedFrame(next.data, next.ptsUs, next.isIdr)
+                }
+                if (hasMore) {
+                    if (commandChannel.trySend(DecoderCmd.DrainFrames).isFailure) {
+                        drainScheduled.set(false)
+                    }
+                } else {
+                    drainScheduled.set(false)
+                    val recheck = synchronized(frameQueueLock) { frameQueue.isNotEmpty() }
+                    if (recheck && drainScheduled.compareAndSet(false, true)) {
+                        if (commandChannel.trySend(DecoderCmd.DrainFrames).isFailure) {
+                            drainScheduled.set(false)
+                        }
+                    }
+                }
+            }
             is DecoderCmd.StartOnSurface -> handleStartOnSurface(cmd.surface, cmd.width, cmd.height, cmd.csd0)
             is DecoderCmd.WatchdogTick -> handleWatchdogTick(cmd.generation)
             is DecoderCmd.QualityVerifyTimeout -> handleQualityVerifyTimeout(cmd.generationLabel, cmd.width, cmd.height)
@@ -387,6 +438,7 @@ class HevcDecoderLadder(
                 isSwitchingQuality = false
                 greenProbeJob?.cancel()
                 greenProbeJob = null
+                clearQueuedFrames()
                 releaseCodecInternal()
             }
         }
@@ -397,6 +449,7 @@ class HevcDecoderLadder(
         loggedIdrGateDrop = false
         idrWaitStartMs = System.currentTimeMillis()
         pendingGopFrames.clear()
+        clearQueuedFrames()
         // Recreate cleanly on decoder thread instead of flush() so Qualcomm reference buffers never go green
         releaseCodecInternal()
         ConnectionTraceLog.warn(TraceTag.CODEC, "$label: stream gap ($reason) -> recreated decoder & strict IDR gate active")
@@ -404,6 +457,7 @@ class HevcDecoderLadder(
     }
 
     private fun handlePrepareQualitySwitch(width: Int, height: Int, qualityLabel: String) {
+        clearQueuedFrames()
         releaseCodecInternal()
         greenProbeJob?.cancel()
         greenProbeJob = null
@@ -497,6 +551,7 @@ class HevcDecoderLadder(
         // Release MediaCodec cleanly on the decoder thread while PRESERVING csd-0 + latest IDR/GOP
         // so portrait <-> landscape rotation immediately replays into the new Surface.
         currentSurface = null
+        clearQueuedFrames()
         releaseCodecInternal()
         loggedWaitingSurface = false
         gateSm.onSurfaceRecreated()
@@ -508,19 +563,22 @@ class HevcDecoderLadder(
             return
         }
         val previous = currentSurface
+        val isNewSurface = previous !== surface
         currentSurface = surface
-        if (previous !== surface) {
+        if (isNewSurface) {
             releaseCodecInternal()
         }
         if (expectedWidth == null && width > 0) currentWidth = width
         if (expectedHeight == null && height > 0) currentHeight = height
         loggedWaitingSurface = false
-        gateSm.onSurfaceRecreated()
-        streamStartOrSwitchMs = System.currentTimeMillis()
-        firstFrameRenderedMs = 0L
-        firstCleanFrameMs = 0L
-        firstFrameGreenPct = -1f
-        idrWaitStartMs = streamStartOrSwitchMs
+        if (isNewSurface) {
+            gateSm.onSurfaceRecreated()
+            streamStartOrSwitchMs = System.currentTimeMillis()
+            firstFrameRenderedMs = 0L
+            firstCleanFrameMs = 0L
+            firstFrameGreenPct = -1f
+            idrWaitStartMs = streamStartOrSwitchMs
+        }
 
         val csd0 = cachedCsd0
         val hasLeadingIdr = pendingGopFrames.firstOrNull()?.isIdr == true
@@ -549,6 +607,9 @@ class HevcDecoderLadder(
         if (extractRes.hasIncompatibleSps) {
             droppedFramesCount++
             greenGuardDropCount++
+            if (codec != null) {
+                gateSm.onSurfaceRecreated()
+            }
             return
         }
         bitrateSamples.addLast(now to frame.size)
@@ -967,7 +1028,7 @@ class HevcDecoderLadder(
             val resW = dims?.width ?: currentWidth
             val resH = dims?.height ?: currentHeight
             val key = resolutionKey(resW, resH)
-            ConnectionTraceLog.warn(TraceTag.CODEC, "$label: 2s black-frame watchdog tripped on $QTI_HEVC_DECODER ($key) -> SW fallback")
+            ConnectionTraceLog.warn(TraceTag.CODEC, "$label: 3.5s black-frame watchdog tripped on $QTI_HEVC_DECODER ($key) -> SW fallback")
             markSwFallback(key)
             releaseCodecInternal()
             val started = configureAndStartInternal(
@@ -977,7 +1038,7 @@ class HevcDecoderLadder(
                 resH,
                 c,
                 DecoderStage.STAGE_3_SW_FALLBACK,
-                "2s black-frame watchdog"
+                "3.5s black-frame watchdog"
             ).started
             if (started) {
                 replayPendingGopInternal()
@@ -1451,5 +1512,7 @@ class HevcDecoderLadder(
         const val INPUT_DEQUEUE_TIMEOUT_US = 10_000L
         const val TELEMETRY_EMIT_INTERVAL_MS = 600L // ~1.67 Hz steady-state UI updates (prevents 90Hz jank)
         const val MAX_PENDING_GOP_FRAMES = 21 // Latest IDR + up to 20 most recent frames
+        const val CONTROL_QUEUE_CAPACITY = 96
+        const val MAX_FRAME_QUEUE_CAPACITY = 60
     }
 }

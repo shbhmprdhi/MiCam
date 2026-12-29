@@ -219,7 +219,7 @@ fun UpdateBottomSheet(
                     ) {
                         Icon(Icons.Rounded.Security, null, tint = colors.amber, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "Allow \"Install unknown apps\" for Chowkidaar to finish updating.",
+                            text = "Allow \"Install unknown apps\" for MiCam to finish updating.",
                             color = colors.textPrimary,
                             fontFamily = SansFontFamily,
                             fontSize = 13.sp
@@ -236,7 +236,6 @@ fun UpdateBottomSheet(
                         Button(
                             onClick = {
                                 onGrantInstallPermission()
-                                onInstallApk(state.apkPath)
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.accentPrimary,
@@ -282,7 +281,7 @@ private fun UpdateHeader(c: UpdateCandidate) {
     ) {
         Image(
             painter = painterResource(id = R.drawable.ic_micam_camera),
-            contentDescription = "Chowkidaar app icon",
+            contentDescription = "MiCam app icon",
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(12.dp))
@@ -291,7 +290,7 @@ private fun UpdateHeader(c: UpdateCandidate) {
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Chowkidaar v${c.versionName} · $sizeMb",
+                text = "MiCam v${c.versionName} · $sizeMb",
                 color = colors.textPrimary,
                 fontFamily = SansFontFamily,
                 fontSize = 16.sp,

@@ -85,16 +85,31 @@ class MainActivity : ComponentActivity() {
             val activeId = viewModel.activePipCameraId.value
                 ?: viewModel.uiState.value.cameras.firstOrNull()?.id
                 ?: return
-            when (intent?.action) {
-                ACTION_PIP_MUTE -> viewModel.toggleMute(activeId)
-                ACTION_PIP_SWITCH -> viewModel.switchActivePipCamera()
-                ACTION_PIP_QUALITY -> viewModel.togglePipQuality(activeId)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
-                val cam = viewModel.uiState.value.cameras.firstOrNull { it.id == viewModel.activePipCameraId.value }
-                if (cam != null) {
-                    setPictureInPictureParams(buildPipParams(cam))
+            val currentCam = viewModel.uiState.value.cameras.firstOrNull { it.id == activeId }
+            val updatedCam = when (intent?.action) {
+                ACTION_PIP_MUTE -> {
+                    viewModel.toggleMute(activeId)
+                    currentCam?.copy(isMuted = !currentCam.isMuted)
                 }
+                ACTION_PIP_SWITCH -> {
+                    viewModel.switchActivePipCamera()
+                    val nextId = viewModel.activePipCameraId.value
+                    viewModel.uiState.value.cameras.firstOrNull { it.id == nextId }
+                }
+                ACTION_PIP_QUALITY -> {
+                    viewModel.togglePipQuality(activeId)
+                    currentCam?.copy(
+                        activeQuality = if (currentCam.activeQuality == StreamQuality.UHD_2K) {
+                            StreamQuality.SD_360P
+                        } else {
+                            StreamQuality.UHD_2K
+                        }
+                    )
+                }
+                else -> currentCam
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode && updatedCam != null) {
+                setPictureInPictureParams(buildPipParams(updatedCam))
             }
         }
     }
@@ -170,8 +185,13 @@ class MainActivity : ComponentActivity() {
 
             // Deep-link from home-screen widgets directly into CameraControl
             val pendingWidgetDid by widgetLaunchDid.collectAsStateWithLifecycle()
-            LaunchedEffect(pendingWidgetDid, shellState.initialized) {
+            LaunchedEffect(pendingWidgetDid, shellState.initialized, shellState.onboardingCompleted) {
                 val did = pendingWidgetDid ?: return@LaunchedEffect
+                if (!shellState.initialized) return@LaunchedEffect
+                if (!shellState.onboardingCompleted) {
+                    widgetLaunchDid.value = null
+                    return@LaunchedEffect
+                }
                 val camId = viewModel.uiState.value.cameras.firstOrNull { it.did == did || it.id == did }?.id ?: did
                 com.example.core.data.BootGate.open("user_tab_tap")
                 navController.navigate(CameraControlRoute(camId, initialTab = 0)) {
@@ -182,8 +202,13 @@ class MainActivity : ComponentActivity() {
 
             // Deep-link from PiP expand / 2K action directly into QuickView2K of the current camera
             val pendingQuickViewDid by widgetQuickViewDid.collectAsStateWithLifecycle()
-            LaunchedEffect(pendingQuickViewDid, shellState.initialized) {
+            LaunchedEffect(pendingQuickViewDid, shellState.initialized, shellState.onboardingCompleted) {
                 val did = pendingQuickViewDid ?: return@LaunchedEffect
+                if (!shellState.initialized) return@LaunchedEffect
+                if (!shellState.onboardingCompleted) {
+                    widgetQuickViewDid.value = null
+                    return@LaunchedEffect
+                }
                 val camId = viewModel.uiState.value.cameras.firstOrNull { it.did == did || it.id == did }?.id ?: did
                 com.example.core.data.BootGate.open("user_tab_tap")
                 navController.navigate(QuickView2KRoute(camId, fromControl = false)) {
@@ -299,8 +324,7 @@ class MainActivity : ComponentActivity() {
                                     if (watchIsRunning) viewModel.stopSurveillanceWatch()
                                     else viewModel.startSurveillanceWatch()
                                 },
-                                onOpenTrace = viewModel::openTraceSheet,
-                                onOpenSettings = viewModel::openSettings
+                                onOpenTrace = viewModel::openTraceSheet
                             )
                         }
 
@@ -424,8 +448,7 @@ class MainActivity : ComponentActivity() {
                                 onClearStagingCache = viewModel::clearTelegramStagingCache,
                                 onRunSmokeTest = viewModel::runTelegramSmokeTest,
                                 onUpdateSettings = viewModel::updateTelegramVaultSettings,
-                                onLogoutDisconnect = viewModel::logoutTelegramVault,
-                                onOpenSettings = viewModel::openSettings
+                                onLogoutDisconnect = viewModel::logoutTelegramVault
                             )
                         }
 
@@ -491,8 +514,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 },
-                                onTestRdtCommand = viewModel::testRdtCommand,
-                                onOpenSettings = viewModel::openSettings
+                                onTestRdtCommand = viewModel::testRdtCommand
                             )
                         }
 
@@ -632,12 +654,16 @@ class MainActivity : ComponentActivity() {
 
                     // Floating 4-Tab Pill Nav Bar + detached Profile/Settings Avatar (hidden in PiP / QuickView / Onboarding)
                     if (selectedTab != null && !isInPipMode) {
-                        val hasAppUpdateFlow = remember(viewModel) {
-                            viewModel.updateState
-                                .map { it is com.example.core.updater.UpdateUiState.Available }
-                                .distinctUntilChanged()
+                        val bootGateOpen by com.example.core.data.BootGate.isOpenFlow.collectAsStateWithLifecycle()
+                        val hasAppUpdate by if (bootGateOpen) {
+                            remember(viewModel) {
+                                viewModel.updateState
+                                    .map { it is com.example.core.updater.UpdateUiState.Available }
+                                    .distinctUntilChanged()
+                            }.collectAsStateWithLifecycle(initialValue = false)
+                        } else {
+                            remember { androidx.compose.runtime.mutableStateOf(false) }
                         }
-                        val hasAppUpdate by hasAppUpdateFlow.collectAsStateWithLifecycle(initialValue = false)
                         FloatingPillNavBar(
                             selectedTab = selectedTab,
                             onSelectTab = { tab ->
@@ -699,8 +725,9 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // Stable In-App Updater opaque Material 3 bottom sheet
-                    if (!isInPipMode) {
+                    // Stable In-App Updater opaque Material 3 bottom sheet (deferred behind BootGate)
+                    val bootGateOpenForUpdater by com.example.core.data.BootGate.isOpenFlow.collectAsStateWithLifecycle()
+                    if (!isInPipMode && bootGateOpenForUpdater) {
                         val updateState by viewModel.updateState.collectAsStateWithLifecycle()
                         com.example.core.updater.UpdateBottomSheet(
                             state = updateState,
@@ -848,14 +875,6 @@ class MainActivity : ComponentActivity() {
             )
         )
         return builder.build()
-    }
-
-    private fun tabOrder(dest: NavDestination?): Int = when {
-        dest?.hasRoute(HomeRoute::class) == true -> 0
-        dest?.hasRoute(TimelineRoute::class) == true -> 1
-        dest?.hasRoute(BackupRoute::class) == true -> 2
-        dest?.hasRoute(LabsRoute::class) == true -> 3
-        else -> -1
     }
 
     companion object {

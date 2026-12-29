@@ -31,6 +31,8 @@ object LogSanitizer {
 
     // Deterministic alias patterns
     private val BOT_HANDLE_REGEX = Regex("(?<!\\w)@[A-Za-z0-9_]{4,32}bot\\b", RegexOption.IGNORE_CASE)
+    private val EMAIL_REGEX = Regex("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b")
+    private val PHONE_REGEX = Regex("(?<!\\w)\\+?[1-9][0-9\\s-]{8,14}[0-9](?!\\w)")
     private val CHAT_ID_REGEX = Regex("(?<!\\d)-100\\d{7,15}\\b")
     private val USER_ID_KV_REGEX = Regex("(?i)\\b(userId|user_id|cUserId)([\"']?\\s*[=:]\\s*)[\"']?(\\d{5,15})[\"']?")
     private val DID_KV_REGEX = Regex("(?i)\\b(did|device_id)([\"']?\\s*[=:]\\s*)[\"']?(\\d{7,14})[\"']?")
@@ -40,7 +42,7 @@ object LogSanitizer {
     )
     private val SUBNET_SUFFIX = Regex("(/\\d{1,2})")
 
-    // Strict fail-closed audit rules (run AFTER sanitization)
+    // Strict fail-closed audit rules (run AFTER sanitization; emit rule names ONLY)
     private val AUDIT_RULES: List<Pair<String, Regex>> = listOf(
         "telegram_bot_url" to BOT_URL_REGEX,
         "telegram_bot_token" to BOT_TOKEN_REGEX,
@@ -48,8 +50,18 @@ object LogSanitizer {
         "github_pat" to GITHUB_PAT_REGEX,
         "bearer_token" to Regex("(?i)Authorization\\s*[:=]\\s*Bearer\\s+(?!\\[REDACTED\\])[A-Za-z0-9._-]{12,}"),
         "x_goog_api_key" to Regex("(?i)x-goog-api-key[\"']?\\s*[:=]\\s*(?!\\[REDACTED\\])[A-Za-z0-9_-]{12,}"),
+        "query_api_key" to Regex("(?i)[?&]key=(?!\\[REDACTED\\])[^&#\\s\"']+"),
+        "service_token" to Regex("(?i)\\bserviceToken[\"']?\\s*[=:]\\s*[\"']?(?!\\[REDACTED\\])[A-Za-z0-9+/=_-]{6,}"),
+        "ssecurity" to Regex("(?i)\\bssecurity[\"']?\\s*[=:]\\s*[\"']?(?!\\[REDACTED\\])[A-Za-z0-9+/=_-]{6,}"),
+        "pass_token" to Regex("(?i)\\bpassToken[\"']?\\s*[=:]\\s*[\"']?(?!\\[REDACTED\\])[A-Za-z0-9+/=_-]{6,}"),
+        "crc_key" to Regex("(?i)\\b(?:crcKey|crc_key)[\"']?\\s*[=:]\\s*[\"']?(?!\\[REDACTED\\])[A-Za-z0-9+/=_-]{6,}"),
+        "client_private_key" to Regex("(?i)\\bclientPrivateKey[\"']?\\s*[=:]\\s*[\"']?(?!\\[REDACTED\\])[A-Za-z0-9+/=_-]{6,}"),
+        "miss_session_key" to Regex("(?i)\\bmissSessionKeyB64[\"']?\\s*[=:]\\s*[\"']?(?!\\[REDACTED\\])[A-Za-z0-9+/=_-]{6,}"),
+        "password_kv" to Regex("(?i)\\bpassword[\"']?\\s*[=:]\\s*[\"']?(?!\\[REDACTED\\])[^\\s,;}\"']{3,}"),
         "telegram_chat_id" to CHAT_ID_REGEX,
         "telegram_bot_handle" to BOT_HANDLE_REGEX,
+        "email_address" to EMAIL_REGEX,
+        "phone_number" to Regex("(?<!\\w)\\+\\d[0-9\\s-]{8,14}\\d(?!\\w)"),
         "p2p_uid" to P2P_UID_REGEX,
         "private_lan_ip" to PRIVATE_IP_REGEX,
         "xiaomi_did" to Regex("(?i)\\b(?:did|device_id)[\"']?\\s*[=:]\\s*[\"']?\\d{8,14}"),
@@ -98,8 +110,15 @@ object LogSanitizer {
             "$key$normalizedSep[REDACTED]"
         }
 
-        // 2. Deterministic privacy aliases
+        // 2. Deterministic privacy aliases & PII scrubbing
         out = BOT_HANDLE_REGEX.replace(out, "<BOT_HANDLE>")
+        out = EMAIL_REGEX.replace(out, "<EMAIL>")
+        out = PHONE_REGEX.replace(out) { m ->
+            val candidate = m.value
+            val digitsOnly = candidate.count { it.isDigit() }
+            // Avoid scrubbing timestamps (e.g. 2026-12-29) or pure short counters
+            if (candidate.startsWith("+") && digitsOnly in 10..15) "<PHONE>" else candidate
+        }
         out = CHAT_ID_REGEX.replace(out, "<CHAT_ID>")
         out = USER_ID_KV_REGEX.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}<USER_ID>" }
         out = DID_KV_REGEX.replace(out) { m ->

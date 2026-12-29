@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -34,6 +35,53 @@ interface MiCamDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertClips(clips: List<ClipLedgerEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertClipsIgnore(clips: List<ClipLedgerEntity>)
+
+    @Query(
+        """
+        UPDATE clip_ledger
+        SET cameraName = :cameraName,
+            startedAtMs = :startedAtMs,
+            timeLabel = :timeLabel,
+            cameraDid = :cameraDid,
+            dateKey = :dateKey,
+            hourOfDay = :hourOfDay,
+            opaqueFlags = :opaqueFlags
+        WHERE cameraId = :cameraId AND rdtStartSec = :rdtStartSec
+        """
+    )
+    suspend fun updateClipTimelineMetadata(
+        cameraId: String,
+        rdtStartSec: Long,
+        cameraName: String,
+        startedAtMs: Long,
+        timeLabel: String,
+        cameraDid: String,
+        dateKey: String,
+        hourOfDay: Int,
+        opaqueFlags: Int
+    )
+
+    @Transaction
+    suspend fun upsertTimelineClipsPreservingUploadState(clips: List<ClipLedgerEntity>) {
+        if (clips.isEmpty()) return
+        insertClipsIgnore(clips)
+        for (clip in clips) {
+            updateClipTimelineMetadata(
+                cameraId = clip.cameraId,
+                rdtStartSec = clip.rdtStartSec,
+                cameraName = clip.cameraName,
+                startedAtMs = clip.startedAtMs,
+                timeLabel = clip.timeLabel,
+                cameraDid = clip.cameraDid,
+                dateKey = clip.dateKey,
+                hourOfDay = clip.hourOfDay,
+                opaqueFlags = clip.opaqueFlags
+            )
+        }
+    }
 
     @Query("UPDATE clip_ledger SET localPath = :localPath, sha256 = :sha256, sizeMb = :sizeMb, codecTag = :codecTag, faststartVerified = :faststartVerified WHERE id = :id")
     suspend fun updateClipLocalState(
@@ -72,7 +120,7 @@ interface MiCamDao {
     @Query("SELECT COUNT(*) FROM clip_ledger WHERE uploadStatus != 'UPLOADED' AND rdtStartSec >= :minStartSec")
     suspend fun countPendingBackupClipsSince(minStartSec: Long): Int
 
-    @Query("UPDATE clip_ledger SET uploadStatus = 'INDEXED', telegramMessageId = NULL, telegramChatId = NULL, telegramThreadId = NULL")
+    @Query("UPDATE clip_ledger SET uploadStatus = 'SD_ONLY', telegramMessageId = NULL, telegramChatId = NULL, telegramThreadId = NULL")
     suspend fun clearTelegramUploadStatus()
 
     @Query("SELECT * FROM clip_ledger WHERE uploadStatus = 'UPLOADED' AND telegramMessageId IS NOT NULL ORDER BY startedAtMs DESC LIMIT :limit")

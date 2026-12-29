@@ -221,4 +221,101 @@ class StreamEngineAndAlarmTest {
         assertEquals("Main Floor", formatTitleCaseCameraName("MainFloor"))
         assertEquals("Ground Floor", formatTitleCaseCameraName("ground_floor"))
     }
+
+    @Test
+    fun alarmCooldown_isTwoSeconds_andSilencePreBufferUsesAlaw0xD5() {
+        assertEquals(2_000L, AlarmAndToneSynthesizer.ALARM_COOLDOWN_MS)
+        val preBuf = AlarmAndToneSynthesizer.buildSilenceFrames(4)
+        assertEquals(4, preBuf.size)
+        assertTrue(preBuf.all { f -> f.size == 160 && f.all { it == AlarmAndToneSynthesizer.ALAW_SILENCE_BYTE } })
+    }
+
+    @Test
+    fun pure1000HzDiagnosticTone_hasExpectedZeroCrossingsAndNoClicks() {
+        val pcm = AlarmAndToneSynthesizer.generateSecuritySirenPcm(durationSec = 3, preset = AlarmPreset.PURE_1000HZ)
+        assertEquals(3 * AlarmAndToneSynthesizer.SAMPLE_RATE_HZ, pcm.size)
+        assertEquals(0, pcm.first().toInt())
+        assertEquals(0, pcm.last().toInt())
+        val maxAbs = pcm.maxOf { abs(it.toInt()) }
+        assertTrue("1 kHz tone peak $maxAbs out of expected range", maxAbs in 15_000..AlarmAndToneSynthesizer.MAX_PCM_PEAK)
+        // Measure zero crossings in the steady middle 1 second (1000 Hz -> ~2000 crossings/sec)
+        var crossings = 0
+        val start = 8_000
+        val end = 16_000
+        for (i in start + 1 until end) {
+            if ((pcm[i - 1] < 0 && pcm[i] >= 0) || (pcm[i - 1] >= 0 && pcm[i] < 0)) {
+                crossings++
+            }
+        }
+        assertTrue("Expected ~2000 zero crossings/s for 1 kHz sine, got $crossings", crossings in 1_980..2_020)
+    }
+
+    @Test
+    fun sirenPresets_haveContinuousPhaseAndSmoothStepEdges() {
+        val klaxon = AlarmAndToneSynthesizer.generateSecuritySirenPcm(3, AlarmPreset.KLAXON_HILO)
+        val wail = AlarmAndToneSynthesizer.generateSecuritySirenPcm(3, AlarmPreset.SECURITY_WAIL)
+        val strobe = AlarmAndToneSynthesizer.generateSecuritySirenPcm(3, AlarmPreset.STROBE_ALERT)
+
+        // Klaxon hi-lo switch occurs at 400 ms (sample 3200): raised-cosine step fade must stay near zero
+        val klaxonSwitchSample = 3_200
+        assertTrue(
+            "Klaxon switch boundary sample should be faded near zero, got ${klaxon[klaxonSwitchSample]}",
+            abs(klaxon[klaxonSwitchSample].toInt()) < 400
+        )
+        assertTrue(
+            "Klaxon pre-switch sample should be faded near zero, got ${klaxon[klaxonSwitchSample - 1]}",
+            abs(klaxon[klaxonSwitchSample - 1].toInt()) < 400
+        )
+
+        // Strobe double-pulse edges at 0 ms, 250 ms (2000), 330 ms (2640), 580 ms (4640) must fade near zero
+        listOf(0, 1_999, 2_640, 4_639).forEach { idx ->
+            assertTrue(
+                "Strobe pulse edge sample $idx should be near zero, got ${strobe[idx]}",
+                abs(strobe[idx].toInt()) < 500
+            )
+        }
+
+        // Security Wail continuous sweep must never exhibit a large phase discontinuity jump
+        val maxDelta = (1 until wail.size).maxOf { abs(wail[it].toInt() - wail[it - 1].toInt()) }
+        assertTrue("Security Wail max sample-to-sample jump $maxDelta suggests phase discontinuity", maxDelta < 26_000)
+    }
+
+    @Test
+    fun audioFramePacer_sendsPreBufferBurstThenSteady20msAndTracksWriteTime() {
+        val intervalNs = 20_000_000L
+        val burstNs = 5_000_000L
+        var clockNs = 1_000_000_000L
+        val sendTimes = mutableListOf<Long>()
+        val stats = AudioFramePacer.runPacedFramesBlocking(
+            totalFrames = 14, // 4 pre-buffer + 10 steady frames
+            intervalNs = intervalNs,
+            preBufferFrames = 4,
+            preBufferIntervalNs = burstNs,
+            nanoTime = { clockNs },
+            parkNanos = { sleepNs -> clockNs += sleepNs },
+            sendFrame = { idx ->
+                sendTimes.add(clockNs)
+                // Simulate 2 ms write spike on frame 6, 0.5 ms otherwise
+                clockNs += if (idx == 6) 2_000_000L else 500_000L
+                null
+            }
+        )
+        assertNull(stats.error)
+        assertEquals(14, stats.sentPkts)
+        assertEquals(4, stats.preBufferSent)
+        assertEquals(0, stats.lateFrames)
+        assertEquals(0, stats.clampedStalls)
+        assertTrue("Expected maxWriteMs >= 2.0, got ${stats.maxWriteMs}", stats.maxWriteMs >= 2.0)
+        assertTrue("Expected avgWriteMs > 0.5, got ${stats.avgWriteMs}", stats.avgWriteMs > 0.5)
+        // First 4 pre-buffer frames spaced 5 ms apart
+        for (i in 1 until 4) {
+            assertEquals("Pre-buffer frame $i spacing", burstNs, sendTimes[i] - sendTimes[i - 1])
+        }
+        // Steady frames after index 4 are spaced strictly 20 ms apart
+        for (i in 5 until sendTimes.size) {
+            assertEquals("Steady frame $i spacing", intervalNs, sendTimes[i] - sendTimes[i - 1])
+        }
+        assertEquals(20.0, stats.avgGapMs, 0.5)
+        assertEquals(20.0, stats.maxGapMs, 2.0)
+    }
 }

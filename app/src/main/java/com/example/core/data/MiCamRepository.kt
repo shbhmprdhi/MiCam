@@ -100,8 +100,8 @@ class MiCamRepository(
         networkMonitor = networkMonitor,
         authClient = xiaomiAuthClient,
         onCredentialsUpdated = { updatedCreds ->
-            bootTicketsStore?.saveAtomic(true, updatedCreds)
             credentialsStore.update { prev ->
+                bootTicketsStore?.saveAtomic(prev.onboardingCompleted, updatedCreds)
                 prev.copy(storedCameras = updatedCreds).also {
                     fastBootCache.writeFromPreferences(it)
                 }
@@ -346,7 +346,7 @@ class MiCamRepository(
             } else null
             realEngine.setDecoderMode(prefs.decoderMode)
             if (restoredSession != null) {
-                realEngine.restorePersistedState(restoredSession, prefs.storedCameras)
+                realEngine.attachSessionAndMergeCreds(restoredSession, prefs.storedCameras)
             }
         }
     }
@@ -480,6 +480,8 @@ class MiCamRepository(
 
     suspend fun signOut() {
         realEngine.clearSession()
+        updateSurveillanceActive(false)
+        bootTicketsStore?.clear()
         fastBootCache.clearOnSignOut()
         _homeSnapshotPaths.value = emptyMap()
         credentialsStore.update {
@@ -706,6 +708,15 @@ class MiCamRepository(
             mediaPipeline.stopPtt()
         }
         streamEngine.setAppResumed(false)
+        if (com.example.core.background.BackgroundActivityCoordinator.hasLiveStreamBackgroundModule() ||
+            _surveillanceActive.value
+        ) {
+            ConnectionTraceLog.info(
+                TraceTag.CS2,
+                "App backgrounded while Watch/Widget active — keeping CS2 sockets & decoders alive"
+            )
+            return
+        }
         realEngine.stop()
     }
 

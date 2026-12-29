@@ -133,6 +133,86 @@ class RealXiaomiProtocolEngine(
     }
 
     /**
+     * Attaches the Phase 1 [XiaomiSession] and merges refreshed camera credentials in-place
+     * without resetting already-LIVE/dialing cameras back to OFFLINE/360p/muted.
+     */
+    fun attachSessionAndMergeCreds(session: XiaomiSession?, storedCameras: List<StoredCameraCredentials>) {
+        activeSession = session
+        if (storedCameras.isEmpty()) return
+        val incomingById = LinkedHashMap<String, StoredCameraCredentials>()
+        storedCameras.forEachIndexed { idx, cred ->
+            val id = normalizeCameraId(cred.name, cred.did)
+            incomingById[id] = cred
+            storedCredsMap[id] = cred
+        }
+        _cameraStates.update { current ->
+            if (current.isEmpty()) {
+                val now = formatTimeNow()
+                incomingById.entries.mapIndexed { idx, (id, cred) ->
+                    CameraDeviceState(
+                        id = id,
+                        did = cred.did,
+                        displayName = formatTitleCaseCameraName(cred.name.ifBlank { if (idx == 0) "Ground Floor" else "Main Floor" }),
+                        model = cred.model.ifBlank { "chuangmi.camera.029b06" },
+                        vendor = cred.vendor.ifBlank { "cs2" },
+                        p2pId = cred.p2pId,
+                        lanIp = cred.localIp.ifBlank { "Pending LAN" },
+                        nightVisionMode = if (id == "groundfloor" || idx == 0) NightVisionMode.GLIMMER_COLOR else NightVisionMode.IR_MONOCHROME,
+                        connectionState = ConnectionState.OFFLINE,
+                        activeQuality = StreamQuality.SD_360P,
+                        isMuted = true,
+                        transportMode = TransportMode.CS2_TCP,
+                        lastTimestampText = now,
+                        statusDetail = if (cred.p2pId.isNotBlank()) "Creds restored • ready" else "Awaiting vendor ticket"
+                    )
+                }
+            } else {
+                val existingById = current.associateBy { it.id }
+                val merged = current.map { cam ->
+                    val cred = incomingById[cam.id] ?: return@map cam
+                    cam.copy(
+                        did = cred.did.ifBlank { cam.did },
+                        model = cred.model.ifBlank { cam.model },
+                        vendor = cred.vendor.ifBlank { cam.vendor },
+                        p2pId = cred.p2pId.ifBlank { cam.p2pId },
+                        lanIp = if (cam.lanIp.isBlank() || cam.lanIp == "Pending LAN") {
+                            cred.localIp.ifBlank { cam.lanIp }
+                        } else cam.lanIp
+                    )
+                }.toMutableList()
+                val now = formatTimeNow()
+                incomingById.entries.forEachIndexed { idx, (id, cred) ->
+                    if (!existingById.containsKey(id)) {
+                        merged.add(
+                            CameraDeviceState(
+                                id = id,
+                                did = cred.did,
+                                displayName = formatTitleCaseCameraName(cred.name.ifBlank { if (idx == 0) "Ground Floor" else "Main Floor" }),
+                                model = cred.model.ifBlank { "chuangmi.camera.029b06" },
+                                vendor = cred.vendor.ifBlank { "cs2" },
+                                p2pId = cred.p2pId,
+                                lanIp = cred.localIp.ifBlank { "Pending LAN" },
+                                nightVisionMode = NightVisionMode.IR_MONOCHROME,
+                                connectionState = ConnectionState.OFFLINE,
+                                activeQuality = StreamQuality.SD_360P,
+                                isMuted = true,
+                                transportMode = TransportMode.CS2_TCP,
+                                lastTimestampText = now,
+                                statusDetail = if (cred.p2pId.isNotBlank()) "Creds restored • ready" else "Awaiting vendor ticket"
+                            )
+                        )
+                    }
+                }
+                merged
+            }
+        }
+        ConnectionTraceLog.info(
+            TraceTag.AUTH,
+            "Merged Phase 1 session (userId=${session?.userId ?: "none"}) across ${incomingById.size} camera(s) preserving live state"
+        )
+    }
+
+    /**
      * Seeds frame-1 Home UI immediately from non-sensitive [FastBootCamera] metadata
      * before Tink finishes decrypting on Dispatchers.IO.
      */
@@ -387,9 +467,10 @@ class RealXiaomiProtocolEngine(
     }
 
     /**
-     * Speaker-safe Burglar Alarm siren (3s / 5s / 10s max, 5s cooldown, mutually exclusive with PTT).
-     * Auto-mutes live incoming camera audio, paces 50 pkt/s via monotonic nanoTime deadlines,
-     * logs exact pkt/elapsed/writeErr on early stop, and guarantees MISS 0x108 cleanup only on live sockets.
+     * Speaker-safe Burglar Alarm siren (3s / 5s / 10s max, 2s cooldown, mutually exclusive with PTT).
+     * Auto-mutes live incoming camera audio, bursts 4 silent lead-in frames (80 ms cushion) then paces
+     * 50 pkt/s via monotonic nanoTime deadlines, logs exact pkt/elapsed/write/lockWait metrics,
+     * and guarantees MISS 0x108 cleanup only on live sockets.
      */
     fun triggerBurglarAlarm(
         cameraId: String,
@@ -453,11 +534,13 @@ class RealXiaomiProtocolEngine(
                 if (!wasMuted) {
                     muteCameraForAlarmAwait(cameraId)
                 }
-                val frames = if (preset == AlarmPreset.CUSTOM && customPcmaBytes != null && customPcmaBytes.size >= AlarmAndToneSynthesizer.FRAME_SAMPLES) {
+                val toneFrames = if (preset == AlarmPreset.CUSTOM && customPcmaBytes != null && customPcmaBytes.size >= AlarmAndToneSynthesizer.FRAME_SAMPLES) {
                     AlarmAndToneSynthesizer.sliceOrLoopPcmaFrames(customPcmaBytes, clampedSec)
                 } else {
                     AlarmAndToneSynthesizer.generateSecuritySirenFrames(clampedSec, preset)
                 }
+                val preBufferCount = AudioFramePacer.DEFAULT_PRE_BUFFER_FRAMES
+                val frames = AlarmAndToneSynthesizer.buildSilenceFrames(preBufferCount) + toneFrames
                 totalPkts = frames.size
                 speakerStarted = client.startSpeakerSession()
                 if (!speakerStarted) {
@@ -467,11 +550,14 @@ class RealXiaomiProtocolEngine(
                     ConnectionTraceLog.verifyFail(camName, "Alarm ($presetTraceLabel, ${clampedSec}s)", "RX 0x107 failed", elapsed)
                     return@launch
                 }
+                client.resetAudioWriteTelemetry()
                 val transport = client.activeTransportLabel
                 val stats = suspendCancellableCoroutine<AudioFramePacer.PacingStats> { cont ->
                     val handle = AudioFramePacer.startAudioPriorityPacer(
                         threadName = "alarm-pacer-$cameraId",
                         totalFrames = frames.size,
+                        preBufferFrames = preBufferCount,
+                        preBufferIntervalNs = AudioFramePacer.DEFAULT_PRE_BUFFER_INTERVAL_NS,
                         isStillActive = {
                             when {
                                 !client.isAuthenticated() -> "socket disconnected"
@@ -481,8 +567,9 @@ class RealXiaomiProtocolEngine(
                         },
                         sendFrame = { idx -> client.sendSpeakerAlaw(frames[idx]) },
                         onFrameSent = { idx ->
-                            if (idx % 50 == 0) {
-                                val rem = (clampedSec - (idx / 50)).coerceAtLeast(1)
+                            val toneIdx = idx - preBufferCount
+                            if (toneIdx >= 0 && toneIdx % 50 == 0) {
+                                val rem = (clampedSec - (toneIdx / 50)).coerceAtLeast(1)
                                 _alarmState.update {
                                     if (it.active && it.cameraId == cameraId) it.copy(remainingSec = rem) else it
                                 }
@@ -499,8 +586,14 @@ class RealXiaomiProtocolEngine(
                 sentPkts = stats.sentPkts
                 writeErr = stats.error
                 val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-                val pacingSummary = "transport=$transport avgGapMs=${"%.1f".format(Locale.US, stats.avgGapMs)} " +
+                val (maxSockWriteMs, maxLockWaitMs) = client.audioWriteMaxStatsMs()
+                val pacingSummary = "transport=$transport preBuf=${stats.preBufferSent} " +
+                    "avgGapMs=${"%.1f".format(Locale.US, stats.avgGapMs)} " +
                     "maxGapMs=${"%.1f".format(Locale.US, stats.maxGapMs)} " +
+                    "avgWriteMs=${"%.2f".format(Locale.US, stats.avgWriteMs)} " +
+                    "maxWriteMs=${"%.2f".format(Locale.US, stats.maxWriteMs)} " +
+                    "sockWriteMaxMs=${"%.2f".format(Locale.US, maxSockWriteMs)} " +
+                    "lockWaitMaxMs=${"%.2f".format(Locale.US, maxLockWaitMs)} " +
                     "lateFrames=${stats.lateFrames} clamped=${stats.clampedStalls}"
                 if (writeErr != null || sentPkts < totalPkts) {
                     val reason = writeErr ?: "ended early"
@@ -569,23 +662,28 @@ class RealXiaomiProtocolEngine(
      * Labs M5.3 helper: transmits a clean 1-second 440 Hz PCMA8 tone (50 pkt/s).
      */
     suspend fun playTestTone440Hz(cameraId: String): Result<String> = withContext(Dispatchers.IO) {
-        val frames = AlarmAndToneSynthesizer.generate440HzToneFrames(durationMs = 1_000)
+        val toneFrames = AlarmAndToneSynthesizer.generate440HzToneFrames(durationMs = 1_000)
         val client = clients[cameraId]
         if (client == null || !client.isAuthenticated()) {
-            return@withContext Result.success("Offline DSP OK: ${frames.size} PCMA8 frames @ 160B (440 Hz, 50 pkt/s)")
+            return@withContext Result.success("Offline DSP OK: ${toneFrames.size} PCMA8 frames @ 160B (440 Hz, 50 pkt/s)")
         }
+        val preBufferCount = AudioFramePacer.DEFAULT_PRE_BUFFER_FRAMES
+        val frames = AlarmAndToneSynthesizer.buildSilenceFrames(preBufferCount) + toneFrames
         if (activePttCameraId != null) stopPttSpeaker(activePttCameraId)
         if (_alarmState.value.active) stopBurglarAlarm(_alarmState.value.cameraId)
         val startedMs = System.currentTimeMillis()
         if (!client.startSpeakerSession()) {
             return@withContext Result.failure(IllegalStateException("Speaker 0x107 ACK failed"))
         }
+        client.resetAudioWriteTelemetry()
         val transport = client.activeTransportLabel
         val stats = try {
             suspendCancellableCoroutine<AudioFramePacer.PacingStats> { cont ->
                 val handle = AudioFramePacer.startAudioPriorityPacer(
                     threadName = "tone-pacer-$cameraId",
                     totalFrames = frames.size,
+                    preBufferFrames = preBufferCount,
+                    preBufferIntervalNs = AudioFramePacer.DEFAULT_PRE_BUFFER_INTERVAL_NS,
                     isStillActive = { if (!client.isAuthenticated()) "socket disconnected" else null },
                     sendFrame = { idx -> client.sendSpeakerAlaw(frames[idx]) },
                     onComplete = { result ->
@@ -605,12 +703,28 @@ class RealXiaomiProtocolEngine(
                 IllegalStateException("440 Hz tone interrupted (${stats.sentPkts}/${frames.size}): ${stats.error}")
             )
         }
+        val (maxSockWriteMs, maxLockWaitMs) = client.audioWriteMaxStatsMs()
         val rate = stats.sentPkts * 1000.0 / elapsed.toDouble()
         Result.success(
-            "440 Hz PCMA8 sent: pkts=${stats.sentPkts} rate=${"%.1f".format(Locale.US, rate)}/s " +
+            "440 Hz PCMA8 sent: pkts=${stats.sentPkts} preBuf=${stats.preBufferSent} rate=${"%.1f".format(Locale.US, rate)}/s " +
                 "transport=$transport avgGapMs=${"%.1f".format(Locale.US, stats.avgGapMs)} " +
-                "maxGapMs=${"%.1f".format(Locale.US, stats.maxGapMs)} lateFrames=${stats.lateFrames}"
+                "maxGapMs=${"%.1f".format(Locale.US, stats.maxGapMs)} " +
+                "maxWriteMs=${"%.2f".format(Locale.US, stats.maxWriteMs)} " +
+                "sockWriteMaxMs=${"%.2f".format(Locale.US, maxSockWriteMs)} " +
+                "lockWaitMaxMs=${"%.2f".format(Locale.US, maxLockWaitMs)} lateFrames=${stats.lateFrames}"
         )
+    }
+
+    /**
+     * Read-only allowlisted `MISS 0x10B` (`CMD_AUDIO_FORMAT_REQ`) probe for Labs diagnostics.
+     */
+    suspend fun queryAudioFormat(cameraId: String): Result<String> = withContext(Dispatchers.IO) {
+        val client = clients[cameraId]
+            ?: return@withContext Result.failure(IllegalStateException("Camera not connected"))
+        if (!client.isAuthenticated()) {
+            return@withContext Result.failure(IllegalStateException("Camera awaiting MISS 0x101 auth"))
+        }
+        client.queryAudioFormat()
     }
 
     fun rollbackPendingTemporaryWrites(cameraId: String) {
@@ -637,6 +751,7 @@ class RealXiaomiProtocolEngine(
     }
 
     fun clearSession() {
+        stopBurglarAlarm()
         stopPttSpeaker()
         connectJobs.values.forEach { it.cancel() }
         connectJobs.clear()
@@ -1066,9 +1181,12 @@ class RealXiaomiProtocolEngine(
         val bcastIp = net.softApBroadcastIp.ifBlank { "255.255.255.255" }
         val foundIps = mutableListOf<String>()
 
-        // Probe CS2 UDP 32108 first (bound strictly to SoftAP interface)
-        val cs2Probe = getOrCreateClient("discovery", "Discovery")
-        val cs2Reply = cs2Probe.probeLanDiscovery("")
+        // Probe CS2 UDP 32108 directly (never inserts a throwaway client into `clients`)
+        val cs2Reply = Cs2Connection.probeLanDiscovery(
+            localIp = softAp,
+            broadcastIp = bcastIp,
+            knownIp = ""
+        )
         if (cs2Reply != null && !foundIps.contains(cs2Reply.cameraIp)) {
             foundIps.add(cs2Reply.cameraIp)
         }
@@ -1332,14 +1450,17 @@ class RealXiaomiProtocolEngine(
         launchCameraConnection(cameraId, forceRefreshVendor = false)
     }
 
-    override suspend fun readMiioProperties(cameraId: String): List<MiioSpecProperty> = listOf(
-        MiioSpecProperty(siid = 2, piid = 1, name = "Camera Power", value = "true", readOnly = false),
-        MiioSpecProperty(siid = 2, piid = 6, name = "Night Mode", value = "auto", readOnly = false),
-        MiioSpecProperty(siid = 3, piid = 1, name = "Indicator LED", value = "on", readOnly = false),
-        MiioSpecProperty(siid = 4, piid = 1, name = "SD Card Status", value = "READ_ONLY_GUARDED", readOnly = true),
-        MiioSpecProperty(siid = 6, piid = 1, name = "Motion Tracking", value = "enabled", readOnly = false),
-        MiioSpecProperty(siid = 8, piid = 1, name = "Watermark", value = "enabled", readOnly = false)
-    )
+    override suspend fun readMiioProperties(cameraId: String): List<MiioSpecProperty> {
+        val cam = _cameraStates.value.firstOrNull { it.id == cameraId }
+        val cred = storedCredsMap[cameraId]
+        return listOf(
+            MiioSpecProperty(siid = 1, piid = 1, name = "Model", value = cam?.model ?: cred?.model ?: "unknown", readOnly = true),
+            MiioSpecProperty(siid = 1, piid = 2, name = "Vendor", value = cam?.vendor ?: cred?.vendor ?: "unknown", readOnly = true),
+            MiioSpecProperty(siid = 1, piid = 3, name = "Transport", value = cam?.transportMode?.label ?: "CS2+TCP", readOnly = true),
+            MiioSpecProperty(siid = 1, piid = 4, name = "Link State", value = cam?.connectionState?.name ?: ConnectionState.OFFLINE.name, readOnly = true),
+            MiioSpecProperty(siid = 4, piid = 1, name = "SD Card Status", value = "READ_ONLY_GUARDED", readOnly = true)
+        )
+    }
 
     override suspend fun writeMiioProperty(cameraId: String, property: MiioSpecProperty): Result<Unit> {
         val camName = cameraDisplayName(cameraId)
@@ -1356,26 +1477,10 @@ class RealXiaomiProtocolEngine(
             ConnectionTraceLog.verifyFail(camName, actionLabel, err.message ?: "blocked", elapsed)
             return Result.failure(err)
         }
-        val waitMs = rateLimiter.tryAcquireMiioWrite(cameraId)
-        if (waitMs > 0L) {
-            delay(waitMs)
-        }
-        if (property.siid == 8 && property.piid == 1) {
-            val currentVal = readMiioProperties(cameraId)
-                .firstOrNull { it.siid == property.siid && it.piid == property.piid }
-                ?.value ?: "enabled"
-            rollbackGuard.recordBeforeWrite(cameraId, property.siid, property.piid, currentVal, "temporary SIID 8 write")
-        }
-        // Readback verification check (reports honest code=0 status + readback value)
-        val readback = readMiioProperties(cameraId)
-            .firstOrNull { it.siid == property.siid && it.piid == property.piid }
+        val err = UnsupportedOperationException("Local miIO property writes over CS2 are unavailable on this bridge.")
         val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-        if (readback != null) {
-            ConnectionTraceLog.verifyOk(camName, actionLabel, "code=0 readback=${readback.value}", elapsed)
-        } else {
-            ConnectionTraceLog.verifyFail(camName, actionLabel, "readback missing", elapsed)
-        }
-        return Result.success(Unit)
+        ConnectionTraceLog.verifyFail(camName, actionLabel, err.message ?: "unsupported", elapsed)
+        return Result.failure(err)
     }
 
     override suspend fun requestRdtCommand(cameraId: String, commandId: Int): Result<ByteArray> = withContext(Dispatchers.IO) {
@@ -1628,7 +1733,12 @@ class RealXiaomiProtocolEngine(
             ?: return@withContext false to "SoftAP interface unavailable"
         val started = System.currentTimeMillis()
         runCatching {
-            val reply = getOrCreateClient("labs-reach", "Labs").probeLanDiscovery(ip)
+            val netStatus = networkMonitor.status.value
+            val reply = Cs2Connection.probeLanDiscovery(
+                localIp = softAp,
+                broadcastIp = netStatus.softApBroadcastIp.ifBlank { "255.255.255.255" },
+                knownIp = ip
+            )
             val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
             if (reply != null) {
                 true to "CS2 32108 reachable via ${softAp.hostAddress} in ${elapsed}ms"

@@ -4,5 +4,7 @@
     <exclude domain="file" path="micam_secure_prefs.tink" />
     <exclude domain="file" path="datastore/micam_credentials.pb.enc" />
     <exclude domain="sharedpref" path="micam_tink_prefs.xml" />
+    <exclude domain="file" path="boot_tickets.aead" />
+    <exclude domain="sharedpref" path="micam_boot_aead_prefs.xml" />
     <exclude domain="file" path="vault_staging/" />
 </full-backup-content>

@@ -21,7 +21,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Coordinates the single consolidated silent ongoing notification for active background modules ONLY.
@@ -39,22 +38,32 @@ object BackgroundActivityCoordinator {
     const val CHANNEL_ID = "chowkidaar_bg_silent"
     const val NOTIFICATION_ID = 4900
 
-    private val activeModules = ConcurrentHashMap<Module, String>()
+    private val moduleLock = Any()
+    private val activeModules = LinkedHashMap<Module, String>()
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun setModuleActive(context: Context, module: Module, detail: String = "") {
-        activeModules[module] = detail.trim()
-        syncNotification(context.applicationContext)
+        synchronized(moduleLock) {
+            activeModules[module] = detail.trim()
+            syncNotification(context.applicationContext)
+        }
     }
 
     fun setModuleInactive(context: Context, module: Module) {
-        activeModules.remove(module)
-        syncNotification(context.applicationContext)
+        synchronized(moduleLock) {
+            activeModules.remove(module)
+            syncNotification(context.applicationContext)
+        }
     }
 
-    fun activeSnapshot(): Map<Module, String> = activeModules.toMap()
+    fun activeSnapshot(): Map<Module, String> = synchronized(moduleLock) { activeModules.toMap() }
 
-    fun hasCriticalActive(): Boolean = activeModules.keys.any { it.isCritical }
+    fun hasCriticalActive(): Boolean = synchronized(moduleLock) { activeModules.keys.any { it.isCritical } }
+
+    fun hasLiveStreamBackgroundModule(): Boolean = synchronized(moduleLock) {
+        activeModules.containsKey(Module.SURVEILLANCE_WATCH) ||
+            activeModules.containsKey(Module.WIDGET_LIVE_FEED)
+    }
 
     fun buildConsolidatedNotification(context: Context, fallbackText: String? = null): Notification {
         ensureChannel(context)
@@ -78,7 +87,7 @@ object BackgroundActivityCoordinator {
         val summary = formatSummaryLine().ifBlank { fallbackText ?: "Running silently in background" }
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Chowkidaar · Active in background")
+            .setContentTitle("MiCam · Active in background")
             .setContentText(summary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
             .setOngoing(true)
@@ -91,9 +100,9 @@ object BackgroundActivityCoordinator {
             .build()
     }
 
-    fun formatSummaryLine(): String {
-        if (activeModules.isEmpty()) return ""
-        return Module.entries
+    fun formatSummaryLine(): String = synchronized(moduleLock) {
+        if (activeModules.isEmpty()) return@synchronized ""
+        Module.entries
             .filter { activeModules.containsKey(it) }
             .joinToString(" · ") { mod ->
                 val detail = activeModules[mod].orEmpty()
@@ -103,7 +112,8 @@ object BackgroundActivityCoordinator {
 
     private fun syncNotification(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        if (activeModules.isEmpty()) {
+        val empty = synchronized(moduleLock) { activeModules.isEmpty() }
+        if (empty) {
             nm.cancel(NOTIFICATION_ID)
             return
         }
@@ -142,19 +152,25 @@ object BackgroundActivityCoordinator {
     fun stopAllAndCleanup(context: Context) {
         val appContext = context.applicationContext
         val app = appContext as? MiCamApp
-        activeModules.clear()
+        val hadWidgetLiveFeed = synchronized(moduleLock) {
+            val had = activeModules.containsKey(Module.WIDGET_LIVE_FEED)
+            activeModules.clear()
+            had
+        }
 
         // 1. Cancel Telegram UIDT job & WorkManager tasks
         runCatching { TelegramUploadJobService.cancelUidtBackup(appContext) }
         runCatching { WorkManager.getInstance(appContext).cancelAllWork() }
 
-        // 2. Stop WidgetLiveFeedService & revert widgets to Play
-        runCatching {
-            appContext.startService(
-                Intent(appContext, WidgetLiveFeedService::class.java)
-                    .setAction(WidgetLiveFeedService.ACTION_STOP_ALL)
-                    .putExtra(WidgetLiveFeedService.EXTRA_REASON, "notif_stop_all")
-            )
+        // 2. Stop WidgetLiveFeedService & revert widgets to Play (only when active to avoid background startService restrictions)
+        if (hadWidgetLiveFeed) {
+            runCatching {
+                appContext.startService(
+                    Intent(appContext, WidgetLiveFeedService::class.java)
+                        .setAction(WidgetLiveFeedService.ACTION_STOP_ALL)
+                        .putExtra(WidgetLiveFeedService.EXTRA_REASON, "notif_stop_all")
+                )
+            }
         }
 
         // 3. Stop SurveillanceForegroundService & release WakeLock

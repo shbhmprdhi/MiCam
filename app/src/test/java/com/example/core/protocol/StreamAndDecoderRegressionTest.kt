@@ -189,4 +189,25 @@ class StreamAndDecoderRegressionTest {
 
         fun toByteArray(): ByteArray = out.toByteArray()
     }
+
+    @Test
+    fun cs2MediaChannel_dropsOldestFrameOnOverflowWithoutThrowing() {
+        var drops = 0
+        val ch = Cs2DataChannel(
+            pushSize = 4,
+            popSize = 2,
+            dropOldestOnFull = true,
+            onOverflowDrop = { drops++ }
+        )
+
+        fun framed(tag: Byte): ByteArray = byteArrayOf(0, 0, 0, 1, tag)
+        ch.push(framed(1))
+        ch.push(framed(2))
+        ch.push(framed(3))
+
+        assertEquals(1, drops)
+        assertEquals(2, ch.queuedCount())
+        assertEquals(2.toByte(), ch.pop(10L)?.get(0))
+        assertEquals(3.toByte(), ch.pop(10L)?.get(0))
+    }
 }

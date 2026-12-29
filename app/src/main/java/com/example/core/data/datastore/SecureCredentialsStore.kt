@@ -29,18 +29,14 @@ private val json = Json {
 }
 
 class TinkPreferencesSerializer(
-    private val streamingAead: StreamingAead?
+    private val streamingAead: StreamingAead
 ) : Serializer<MiCamPreferences> {
 
     override val defaultValue: MiCamPreferences = MiCamPreferences()
 
     override suspend fun readFrom(input: InputStream): MiCamPreferences {
         return try {
-            val rawBytes = if (streamingAead != null) {
-                streamingAead.newDecryptingStream(input, ASSOCIATED_DATA).use { it.readBytes() }
-            } else {
-                input.readBytes()
-            }
+            val rawBytes = streamingAead.newDecryptingStream(input, ASSOCIATED_DATA).use { it.readBytes() }
             if (rawBytes.isEmpty()) defaultValue
             else json.decodeFromString(MiCamPreferences.serializer(), rawBytes.toString(StandardCharsets.UTF_8))
         } catch (e: Exception) {
@@ -50,22 +46,13 @@ class TinkPreferencesSerializer(
 
     override suspend fun writeTo(t: MiCamPreferences, output: OutputStream) {
         val bytes = json.encodeToString(MiCamPreferences.serializer(), t).toByteArray(StandardCharsets.UTF_8)
-        if (streamingAead != null) {
-            streamingAead.newEncryptingStream(output, ASSOCIATED_DATA).use { it.write(bytes) }
-        } else {
-            output.write(bytes)
-        }
+        streamingAead.newEncryptingStream(output, ASSOCIATED_DATA).use { it.write(bytes) }
     }
 }
 
-private val Context.internalPrefsStore: DataStore<MiCamPreferences> by dataStore(
-    fileName = "micam_credentials.pb.enc",
-    serializer = TinkPreferencesSerializer(null)
-)
-
 /**
  * Tink StreamingAead + Android Keystore encrypted DataStore wrapper for MiCam credentials & settings.
- * Strictly lazy: NEVER initializes Tink or performs disk I/O on the main thread during startup.
+ * Strictly lazy and fail-closed: never falls back to plaintext disk storage if Keystore/Tink fails.
  */
 class SecureCredentialsStore(context: Context) {
 
@@ -73,6 +60,9 @@ class SecureCredentialsStore(context: Context) {
 
     @Volatile
     private var hardwareEncryptedCached: Boolean = false
+
+    @Volatile
+    private var encryptionErrorMessage: String? = null
 
     private val streamingAead: StreamingAead? by lazy {
         runCatching {
@@ -84,17 +74,24 @@ class SecureCredentialsStore(context: Context) {
                 .build()
                 .keysetHandle
                 .getPrimitive(StreamingAead::class.java)
+        }.onFailure { err ->
+            encryptionErrorMessage = err.message ?: err.javaClass.simpleName
         }.getOrNull().also { hardwareEncryptedCached = it != null }
     }
 
+    val lastEncryptionError: String?
+        get() = encryptionErrorMessage
+
     private val store: DataStore<MiCamPreferences> by lazy {
-        runCatching {
-            androidx.datastore.core.DataStoreFactory.create(
-                serializer = TinkPreferencesSerializer(streamingAead),
-                corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { MiCamPreferences() },
-                produceFile = { appContext.filesDir.resolve("micam_secure_prefs.tink") }
+        val aead = streamingAead
+            ?: throw SecurityException(
+                "Hardware-backed encryption unavailable (${encryptionErrorMessage ?: "Tink init failed"}). Refusing plaintext credential storage."
             )
-        }.getOrElse { appContext.internalPrefsStore }
+        androidx.datastore.core.DataStoreFactory.create(
+            serializer = TinkPreferencesSerializer(aead),
+            corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { MiCamPreferences() },
+            produceFile = { appContext.filesDir.resolve("micam_secure_prefs.tink") }
+        )
     }
 
     private val _prewarmed = kotlinx.coroutines.flow.MutableStateFlow<MiCamPreferences?>(null)

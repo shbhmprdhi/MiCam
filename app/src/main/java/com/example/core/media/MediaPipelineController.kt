@@ -133,7 +133,7 @@ class MediaPipelineController(context: Context) {
         appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission")
-    fun startPtt(onAlawFrame: (ByteArray) -> Unit, onStopped: () -> Unit = {}): Boolean {
+    fun startPtt(onAlawFrame: (ByteArray) -> String?, onStopped: () -> Unit = {}): Boolean {
         if (pttJob?.isActive == true) return true
         if (!hasRecordAudioPermission()) {
             _status.value = _status.value.copy(
@@ -191,9 +191,14 @@ class MediaPipelineController(context: Context) {
 
                 recorder.startRecording()
                 // Prime the capture buffer before reading steady 20ms frames
+                var lastErrLogMs = 0L
                 val primed = runCatching { recorder.read(pcmFrame, 0, PTT_SAMPLES_PER_20MS) }.getOrDefault(0)
                 if (primed > 0) {
-                    onAlawFrame(PureKotlinCodecs.encodePcm16ToAlaw(pcmFrame, primed))
+                    val txErr = onAlawFrame(PureKotlinCodecs.encodePcm16ToAlaw(pcmFrame, primed))
+                    if (txErr != null) {
+                        ConnectionTraceLog.warn(TraceTag.MEDIA, "PTT TX prime error: $txErr")
+                        lastErrLogMs = System.currentTimeMillis()
+                    }
                     sent++
                 }
                 _status.value = _status.value.copy(
@@ -202,14 +207,17 @@ class MediaPipelineController(context: Context) {
                     pttPacketsSent = sent
                 )
 
-                var nextTickMs = System.currentTimeMillis()
                 while (isActive) {
                     val read = recorder.read(pcmFrame, 0, PTT_SAMPLES_PER_20MS)
                     if (read > 0) {
                         val alaw = PureKotlinCodecs.encodePcm16ToAlaw(pcmFrame, read)
-                        onAlawFrame(alaw)
-                        sent++
+                        val txErr = onAlawFrame(alaw)
                         val now = System.currentTimeMillis()
+                        if (txErr != null && now - lastErrLogMs >= 1_000L) {
+                            lastErrLogMs = now
+                            ConnectionTraceLog.warn(TraceTag.MEDIA, "PTT TX error: $txErr")
+                        }
+                        sent++
                         if (sent % 10L == 0L || sent == 1L) {
                             val elapsedSec = ((now - startedMs).coerceAtLeast(1L)) / 1000f
                             val ratePps = sent / elapsedSec
@@ -229,14 +237,6 @@ class MediaPipelineController(context: Context) {
                     } else if (read < 0) {
                         ConnectionTraceLog.warn(TraceTag.MEDIA, "PTT AudioRecord read error=$read")
                         break
-                    }
-                    // Pace at ~20ms intervals (~50 pkt/s) without overflowing camera speaker ring buffer
-                    nextTickMs += 20L
-                    val sleepMs = nextTickMs - System.currentTimeMillis()
-                    if (sleepMs > 2L) {
-                        delay(sleepMs)
-                    } else if (sleepMs < -100L) {
-                        nextTickMs = System.currentTimeMillis()
                     }
                 }
             } finally {

@@ -149,19 +149,22 @@ object LabReportExporter {
             appendLine()
 
             appendLine("=== EVENTS ===")
-            val eventsBuf = StringBuilder()
-            var truncatedCount = 0
-            for (line in dedupedEvents) {
-                val candidate = "$line\n"
-                if (eventsBuf.length + candidate.length > MAX_EVENTS_BYTES) {
-                    truncatedCount++
-                    continue
+            val keptNewestFirst = ArrayList<String>()
+            var bytesUsed = 0
+            for (line in dedupedEvents.asReversed()) {
+                val candidateLen = line.length + 1
+                if (bytesUsed + candidateLen > MAX_EVENTS_BYTES) {
+                    break
                 }
-                eventsBuf.append(candidate)
+                keptNewestFirst.add(line)
+                bytesUsed += candidateLen
             }
-            append(eventsBuf.toString())
+            val truncatedCount = dedupedEvents.size - keptNewestFirst.size
             if (truncatedCount > 0) {
                 appendLine("... ($truncatedCount older/overflow event lines omitted to stay within ~60 KB)")
+            }
+            for (line in keptNewestFirst.asReversed()) {
+                appendLine(line)
             }
         }.let { raw ->
             val cleaned = com.example.core.logging.LogSanitizer.sanitize(TelegramRedactor.sanitize(raw))

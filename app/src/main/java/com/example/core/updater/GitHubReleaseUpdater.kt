@@ -10,6 +10,7 @@ import androidx.core.content.FileProvider
 import com.example.core.data.BootGate
 import com.example.core.logging.LogSanitizer
 import com.example.core.network.NetworkMonitor
+import com.example.core.network.PinnedOkHttpFactory
 import com.example.core.protocol.ConnectionTraceLog
 import com.example.core.protocol.TraceTag
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,6 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 
 /**
  * Single-channel Stable GitHub Releases updater (`core.updater`).
@@ -53,20 +53,16 @@ class GitHubReleaseUpdater(
     @Volatile
     private var rateLimitBackoffUntilMs: Long = 0L
 
-    private fun buildPinnedClient(network: Network?, timeoutSec: Long = 20L): OkHttpClient {
-        val builder = OkHttpClient.Builder()
-            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
-            .readTimeout(timeoutSec, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-        if (network != null) {
-            builder.socketFactory(network.socketFactory)
-        }
-        return builder.build()
-    }
+    private fun buildPinnedClient(network: Network?, timeoutSec: Long = 20L): OkHttpClient =
+        PinnedOkHttpFactory.buildUpstreamClient(
+            network = network,
+            timeoutSec = timeoutSec,
+            followRedirects = true,
+            followSslRedirects = true
+        )
 
     private fun Request.Builder.withOptionalPat(pat: String): Request.Builder {
-        header("User-Agent", "Chowkidaar-Updater/$currentVersionName")
+        header("User-Agent", "MiCam-Updater/$currentVersionName")
         if (pat.isNotBlank()) {
             header("Authorization", "Bearer ${pat.trim()}")
         }
@@ -163,7 +159,7 @@ class GitHubReleaseUpdater(
                 if (notModified) {
                     trace("HTTP 304 Not Modified (ETag cache hit)")
                     _state.value = if (isManual) {
-                        UpdateUiState.UpToDate("Up to date — Chowkidaar v$currentVersionName.")
+                        UpdateUiState.UpToDate("Up to date — MiCam v$currentVersionName.")
                     } else {
                         UpdateUiState.Idle
                     }
@@ -199,7 +195,7 @@ class GitHubReleaseUpdater(
                     StableUpdateSelector.SelectionResult.UpToDate -> {
                         trace("Already up to date ($currentVersionName / code=$currentVersionCode)")
                         _state.value = if (isManual) {
-                            UpdateUiState.UpToDate("Up to date — Chowkidaar v$currentVersionName.")
+                            UpdateUiState.UpToDate("Up to date — MiCam v$currentVersionName.")
                         } else {
                             UpdateUiState.Idle
                         }
@@ -233,7 +229,7 @@ class GitHubReleaseUpdater(
         if (pat.isBlank()) {
             val reqBuilder = Request.Builder()
                 .url(directUrl)
-                .header("User-Agent", "Chowkidaar-Updater/$currentVersionName")
+                .header("User-Agent", "MiCam-Updater/$currentVersionName")
             if (cachedEtag.isNotBlank()) {
                 reqBuilder.header("If-None-Match", cachedEtag)
             }
@@ -358,7 +354,7 @@ class GitHubReleaseUpdater(
         }
 
         val safeName = candidate.apkName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .ifBlank { "Chowkidaar-v${candidate.versionName}.apk" }
+            .ifBlank { "MiCam-v${candidate.versionName}.apk" }
         val updatesDir = File(context.cacheDir, UPDATES_DIR).apply { mkdirs() }
         pruneCachedApks()
         val partFile = File(updatesDir, "$safeName.part")

@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,7 +70,7 @@ class LiveOpusAudioPlayer(
         }, "opus-dec-$label").apply { isDaemon = true }
     }
     private val audioDispatcher = executor.asCoroutineDispatcher()
-    private val cmdChannel = Channel<Cmd>(capacity = Channel.UNLIMITED)
+    private val cmdChannel = Channel<Cmd>(capacity = 96, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private val _stats = MutableStateFlow(LiveAudioStats())
     val stats: StateFlow<LiveAudioStats> = _stats.asStateFlow()
@@ -77,7 +78,7 @@ class LiveOpusAudioPlayer(
     // Owned exclusively by the actor thread
     private var decoder: MediaCodec? = null
     private var audioTrack: AudioTrack? = null
-    private var isUnmuted = false
+    @Volatile private var isUnmuted = false
     private var incomingPackets = 0L
     private var decodedPackets = 0L
     private var totalPcmBytes = 0L
@@ -121,7 +122,7 @@ class LiveOpusAudioPlayer(
     }
 
     fun feedOpusFrame(data: ByteArray, ptsUs: Long, codecId: Int = 1032) {
-        if (data.isEmpty()) return
+        if (!isUnmuted || data.isEmpty()) return
         cmdChannel.trySend(Cmd.FeedOpus(data, ptsUs, codecId))
     }
 

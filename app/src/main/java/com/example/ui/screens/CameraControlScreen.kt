@@ -529,7 +529,7 @@ fun CameraControlScreen(
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = "SD",
+                                text = "360p",
                                 color = if (!is2K) colors.onAccentPrimary else colors.textSecondary,
                                 fontFamily = MonoFontFamily,
                                 fontSize = 9.sp,
@@ -1325,7 +1325,7 @@ private fun ControlTabContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "MIoT Properties (SIID 2/3/4/6/8)",
+                            text = "Device Info & Safety (SIID 1/4)",
                             color = colors.textPrimary,
                             fontFamily = SansFontFamily,
                             fontSize = 13.sp,

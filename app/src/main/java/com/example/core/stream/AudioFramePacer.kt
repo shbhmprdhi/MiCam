@@ -12,6 +12,8 @@ import java.util.concurrent.locks.LockSupport
  */
 object AudioFramePacer {
     const val DEFAULT_INTERVAL_NS = AlarmAndToneSynthesizer.FRAME_DURATION_MS * 1_000_000L // 20 ms
+    const val DEFAULT_PRE_BUFFER_FRAMES = 4 // ~80 ms speaker FIFO cushion
+    const val DEFAULT_PRE_BUFFER_INTERVAL_NS = 5_000_000L // 5 ms lead-in spacing
     const val LATE_FRAME_THRESHOLD_NS = 25_000_000L // 25 ms
 
     data class DeadlineResult(
@@ -27,7 +29,10 @@ object AudioFramePacer {
         val maxGapMs: Double,
         val lateFrames: Int,
         val clampedStalls: Int,
-        val error: String?
+        val error: String?,
+        val preBufferSent: Int = 0,
+        val avgWriteMs: Double = 0.0,
+        val maxWriteMs: Double = 0.0
     )
 
     class PacerHandle internal constructor(
@@ -68,11 +73,16 @@ object AudioFramePacer {
 
     /**
      * Executes paced frame transmission synchronously on the calling thread.
-     * Time/parking functions are injectable for deterministic JVM unit tests.
+     * Sends optional [preBufferFrames] lead-in frames spaced at [preBufferIntervalNs] to cushion
+     * the camera speaker FIFO, then transitions cleanly to steady [intervalNs] pacing.
+     * Steady-state gap/late/clamp stats exclude the intentional pre-buffer burst; write-time stats
+     * cover every frame.
      */
     fun runPacedFramesBlocking(
         totalFrames: Int,
         intervalNs: Long = DEFAULT_INTERVAL_NS,
+        preBufferFrames: Int = 0,
+        preBufferIntervalNs: Long = DEFAULT_PRE_BUFFER_INTERVAL_NS,
         cancelled: AtomicBoolean = AtomicBoolean(false),
         nanoTime: () -> Long = System::nanoTime,
         parkNanos: (Long) -> Unit = LockSupport::parkNanos,
@@ -83,13 +93,18 @@ object AudioFramePacer {
         if (totalFrames <= 0) {
             return PacingStats(0, 0, 0L, 0.0, 0.0, 0, 0, null)
         }
+        val leadCount = preBufferFrames.coerceIn(0, totalFrames)
         val startNs = nanoTime()
         var nextDeadlineNs = startNs
-        var lastSendNs = 0L
+        var lastSteadySendNs = 0L
+        var steadySent = 0
         var sentPkts = 0
+        var preBufferSent = 0
         var gapCount = 0
         var sumGapNs = 0L
         var maxGapNs = 0L
+        var sumWriteNs = 0L
+        var maxWriteNs = 0L
         var lateFrames = 0
         var clampedStalls = 0
         var error: String? = null
@@ -104,27 +119,48 @@ object AudioFramePacer {
                 error = activeErr
                 break
             }
+            val writeStartNs = nanoTime()
             val sendErr = sendFrame(i)
+            val sendNowNs = nanoTime()
+            val writeDurNs = (sendNowNs - writeStartNs).coerceAtLeast(0L)
+            sumWriteNs += writeDurNs
+            if (writeDurNs > maxWriteNs) maxWriteNs = writeDurNs
+
             if (sendErr != null) {
                 error = sendErr
                 break
             }
-            val sendNowNs = nanoTime()
-            if (sentPkts > 0) {
-                val gapNs = (sendNowNs - lastSendNs).coerceAtLeast(0L)
-                gapCount++
-                sumGapNs += gapNs
-                if (gapNs > maxGapNs) maxGapNs = gapNs
-                if (gapNs > LATE_FRAME_THRESHOLD_NS) lateFrames++
+
+            val isPreBuffer = i < leadCount
+            if (isPreBuffer) {
+                preBufferSent++
+            } else {
+                if (steadySent > 0) {
+                    val gapNs = (sendNowNs - lastSteadySendNs).coerceAtLeast(0L)
+                    gapCount++
+                    sumGapNs += gapNs
+                    if (gapNs > maxGapNs) maxGapNs = gapNs
+                    if (gapNs > LATE_FRAME_THRESHOLD_NS) lateFrames++
+                }
+                lastSteadySendNs = sendNowNs
+                steadySent++
             }
-            lastSendNs = sendNowNs
             sentPkts++
             onFrameSent(i)
 
             if (i == totalFrames - 1) break
 
-            val deadline = computeNextDeadlineNs(nextDeadlineNs, sendNowNs, intervalNs)
-            if (deadline.clamped) clampedStalls++
+            val stepIntervalNs = if (i < leadCount - 1) {
+                preBufferIntervalNs
+            } else if (i == leadCount - 1) {
+                // Transition smoothly from pre-buffer burst into steady 20 ms cadence
+                nextDeadlineNs = sendNowNs
+                preBufferIntervalNs
+            } else {
+                intervalNs
+            }
+            val deadline = computeNextDeadlineNs(nextDeadlineNs, sendNowNs, stepIntervalNs)
+            if (i >= leadCount && deadline.clamped) clampedStalls++
             nextDeadlineNs = deadline.nextDeadlineNs
 
             while (!cancelled.get()) {
@@ -132,11 +168,17 @@ object AudioFramePacer {
                 if (remainingNs <= 0L) break
                 parkNanos(remainingNs)
             }
+            if (i == leadCount - 1) {
+                // Anchor steady-state deadline at the first real frame start
+                nextDeadlineNs = nanoTime()
+            }
         }
 
         val elapsedMs = ((nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
         val avgGapMs = if (gapCount > 0) (sumGapNs.toDouble() / gapCount.toDouble()) / 1_000_000.0 else 0.0
         val maxGapMs = maxGapNs.toDouble() / 1_000_000.0
+        val avgWriteMs = if (sentPkts > 0) (sumWriteNs.toDouble() / sentPkts.toDouble()) / 1_000_000.0 else 0.0
+        val maxWriteMs = maxWriteNs.toDouble() / 1_000_000.0
         return PacingStats(
             sentPkts = sentPkts,
             totalPkts = totalFrames,
@@ -145,7 +187,10 @@ object AudioFramePacer {
             maxGapMs = maxGapMs,
             lateFrames = lateFrames,
             clampedStalls = clampedStalls,
-            error = error
+            error = error,
+            preBufferSent = preBufferSent,
+            avgWriteMs = avgWriteMs,
+            maxWriteMs = maxWriteMs
         )
     }
 
@@ -157,6 +202,8 @@ object AudioFramePacer {
         threadName: String,
         totalFrames: Int,
         intervalNs: Long = DEFAULT_INTERVAL_NS,
+        preBufferFrames: Int = 0,
+        preBufferIntervalNs: Long = DEFAULT_PRE_BUFFER_INTERVAL_NS,
         isStillActive: () -> String? = { null },
         sendFrame: (index: Int) -> String?,
         onFrameSent: (index: Int) -> Unit = {},
@@ -175,6 +222,8 @@ object AudioFramePacer {
                 runPacedFramesBlocking(
                     totalFrames = totalFrames,
                     intervalNs = intervalNs,
+                    preBufferFrames = preBufferFrames,
+                    preBufferIntervalNs = preBufferIntervalNs,
                     cancelled = cancelled,
                     isStillActive = isStillActive,
                     sendFrame = sendFrame,

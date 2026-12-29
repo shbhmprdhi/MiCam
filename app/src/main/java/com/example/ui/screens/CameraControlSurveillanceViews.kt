@@ -78,6 +78,7 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1036,6 +1037,7 @@ fun CameraAskAiTabContent(
                                                 fontFamily = SansFontFamily,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
+                                                textAlign = TextAlign.Center,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(10.dp))

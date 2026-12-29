@@ -21,8 +21,8 @@ import java.security.MessageDigest
  * - RDT 5 thumbnails: `cacheDir/rdt_thumbs/<camera_did>/<rdt_start_sec>.jpg`
  * - RDT 1 staged MP4s: `filesDir/vault_staging/<Camera>/<YYYY-MM-DD>/<rdt_start_sec>.mp4`
  * - MediaMetadataRetriever fallback (always released via `use`)
- * - Save to Phone (`MediaStore.Video` `Movies/MiCam/<Camera>/`)
- * - Snapshot export (`MediaStore.Images` `Pictures/MiCam/<Camera>/`)
+ * - Save to Phone (`MediaStore.Downloads` `Downloads/MiCam Archives/<Camera>/<YYYY-MM-DD>/`)
+ * - Snapshot export (`MediaStore.Downloads` `Downloads/MiCam Archives/<Camera>/<YYYY-MM-DD>/`)
  * - Staging cap enforcement (512 MB default / 1,024 MB max)
  */
 class RdtGalleryManager(context: Context) {
