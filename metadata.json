@@ -1,0 +1,6 @@
+{
+  "name": "MiCam",
+  "description": "Local-WLAN-first home security camera viewer, 2K PiP companion, and Telegram archival app for Xiaomi MJSXJ18CM cameras.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

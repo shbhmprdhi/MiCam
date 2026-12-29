@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp single-color MJSXJ18CM camera silhouette centered strictly inside 66dp safe zone (r <= 31.5dp) -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,25.5 A15.5,15.5 0 1,1 53.99,25.5 Z M54,29.0 A7.6,7.6 0 0,1 61.6,36.6 L61.6,45.2 A7.6,7.6 0 0,1 46.4,45.2 L46.4,36.6 A7.6,7.6 0 0,1 54,29.0 Z" />
+
+    <!-- Status LED dot above lens -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M54,33.4 A1.0,1.0 0 1,1 53.99,33.4 Z" />
+
+    <!-- Outer camera lens ring -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,37.8 A4.8,4.8 0 1,1 53.99,37.8 Z M54,40.0 A2.6,2.6 0 1,1 53.99,40.0 Z" />
+
+    <!-- Inner lens pupil dot -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M54,41.3 A1.3,1.3 0 1,1 53.99,41.3 Z" />
+
+    <!-- Flared pan-tilt dome base -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M42.6,57.4 L65.4,57.4 C70.2,61.6 73.2,67.6 73.8,74.2 L34.2,74.2 C34.8,67.6 37.8,61.6 42.6,57.4 Z" />
+
+    <!-- Bottom plinth skirt separated by crisp gap -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M34.6,75.8 L73.4,75.8 L72.4,78.4 C72.1,79.2 71.3,79.7 70.4,79.7 L37.6,79.7 C36.7,79.7 35.9,79.2 35.6,78.4 Z" />
+</vector>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_surface">#161B18</color>
+    <color name="widget_surface_alt">#242E29</color>
+    <color name="widget_on_surface">#ECF2EE</color>
+    <color name="widget_on_surface_muted">#9EB0A6</color>
+    <color name="widget_accent">#10B981</color>
+    <color name="widget_on_accent">#052E1E</color>
+    <color name="widget_pill_scrim">#AA060A08</color>
+    <color name="widget_live_dot">#34D399</color>
+    <color name="widget_warn_dot">#FBBF24</color>
+    <color name="widget_off_dot">#64748B</color>
+</resources>

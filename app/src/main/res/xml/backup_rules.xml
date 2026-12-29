@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude Android Keystore-bound Tink encrypted session & keyset files -->
+    <exclude domain="file" path="micam_secure_prefs.tink" />
+    <exclude domain="file" path="datastore/micam_credentials.pb.enc" />
+    <exclude domain="sharedpref" path="micam_tink_prefs.xml" />
+    <exclude domain="file" path="vault_staging/" />
+</full-backup-content>

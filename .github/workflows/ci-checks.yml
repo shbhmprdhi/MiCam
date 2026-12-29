@@ -1,0 +1,196 @@
+name: CI Checks
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Leak Scan, Unit Tests & Debug Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Secret & PII leak scan (fail-closed, zero raw output)
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          SKIP_DIRS = {'.git', '.gradle', 'build', '.idea', 'public'}
+          SKIP_EXTS = {
+              '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.svg',
+              '.tflite', '.so', '.jar', '.jks', '.keystore', '.apk', '.aab',
+              '.mp4', '.pcma', '.db', '.zip', '.woff', '.ttf'
+          }
+          SKIP_FILES = {'debug.keystore', 'debug.keystore.base64', 'gradlew.bat'}
+
+          RULES = [
+              ('telegram_bot_token', re.compile(r'\b\d{6,15}:[A-Za-z0-9_-]{30,50}\b')),
+              ('gemini_api_key', re.compile(r'\bAIza[0-9A-Za-z_-]{30,45}\b')),
+              ('github_pat', re.compile(r'\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b')),
+              ('private_key_block', re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')),
+              ('telegram_chat_id', re.compile(r'(?<!\d)-100\d{7,15}\b')),
+              ('p2p_uid', re.compile(r'\b[A-Z0-9]{5,8}-\d{5,8}-[A-Z0-9]{4,6}\b')),
+              ('private_lan_ip', re.compile(r'\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b')),
+          ]
+
+          hits = []
+          for root, dirs, files in os.walk('.'):
+              dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+              for fname in files:
+                  if fname in SKIP_FILES:
+                      continue
+                  ext = os.path.splitext(fname)[1].lower()
+                  if ext in SKIP_EXTS:
+                      continue
+                  path = os.path.join(root, fname)
+                  if path.startswith('./.github/workflows/'):
+                      # Ignore regex definitions inside workflow scripts themselves
+                      continue
+                  try:
+                      with open(path, 'r', encoding='utf-8') as f:
+                          lines = f.readlines()
+                  except (UnicodeDecodeError, OSError):
+                      continue
+                  for idx, line in enumerate(lines, 1):
+                      for rule_name, regex in RULES:
+                          if regex.search(line):
+                              hits.append((path, idx, rule_name))
+
+          if hits:
+              print("SECRET/PII LEAK SCAN FAILED (raw values suppressed):")
+              for path, idx, rule in hits:
+                  print(f"  {path}:{idx} | {rule}")
+              sys.exit(1)
+          print("Secret & PII leak scan passed (0 hits).")
+          PY
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and assemble Debug APK
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+  context-bundle:
+    name: Generate Context Bundle
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build single chowkidaar-context.txt in RUNNER_TEMP
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="${RUNNER_TEMP}/chowkidaar-context.txt"
+          rm -f "${OUT}"
+
+          FIXED_FILES=(
+            "AGENTS.md"
+            "GEMINI.md"
+            "settings.gradle.kts"
+            "build.gradle.kts"
+            "app/build.gradle.kts"
+            "gradle/libs.versions.toml"
+            "app/src/main/AndroidManifest.xml"
+            "app/proguard-rules.pro"
+          )
+
+          ALL_FILES=()
+          for f in "${FIXED_FILES[@]}"; do
+            if [ -f "${f}" ]; then
+              ALL_FILES+=("${f}")
+            fi
+          done
+
+          if [ -d docs ]; then
+            while IFS= read -r f; do
+              [ -n "${f}" ] && ALL_FILES+=("${f}")
+            done < <(find docs -type f -name '*.md' | LC_ALL=C sort)
+          fi
+
+          if [ -d app/src/main/java ]; then
+            while IFS= read -r f; do
+              [ -n "${f}" ] && ALL_FILES+=("${f}")
+            done < <(find app/src/main/java -type f -name '*.kt' | LC_ALL=C sort)
+          fi
+
+          mapfile -t SORTED_FILES < <(printf '%s\n' "${ALL_FILES[@]}" | LC_ALL=C sort -u)
+
+          {
+            echo "================================================================================"
+            echo "CHOWKIDAAR CONTEXT BUNDLE"
+            echo "Commit SHA: ${GITHUB_SHA}"
+            echo "Ref:        ${GITHUB_REF}"
+            echo "Generated:  $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            echo "File Count: ${#SORTED_FILES[@]}"
+            echo "================================================================================"
+            echo ""
+            echo "=== FILE INDEX ==="
+            for f in "${SORTED_FILES[@]}"; do
+              echo "- ${f}"
+            done
+            echo ""
+            for f in "${SORTED_FILES[@]}"; do
+              echo "================================================================================"
+              echo "FILE: ${f}"
+              echo "================================================================================"
+              cat "${f}"
+              echo ""
+            done
+          } > "${OUT}"
+
+          echo "Generated ${OUT} (${#SORTED_FILES[@]} files, $(wc -c < "${OUT}") bytes)"
+
+      - name: Fail-closed secret & PII sanity check on context bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="${RUNNER_TEMP}/chowkidaar-context.txt"
+          PATTERN='([0-9]{6,15}:[A-Za-z0-9_-]{30,50}|AIza[0-9A-Za-z_-]{30,45}|(github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Za-z0-9]{20,})|(serviceToken|ssecurity|passToken)=["'\'']?[A-Za-z0-9+/=_-]{8,}|(^|[^A-Za-z0-9_])(userId=["'\'']?[0-9]{5,15}|did=["'\'']?[0-9]{7,14}))'
+          set +e
+          grep -Eq "${PATTERN}" "${OUT}"
+          GREP_STATUS=$?
+          set -e
+          if [ "${GREP_STATUS}" -ne 1 ]; then
+            rm -f "${OUT}"
+            if [ "${GREP_STATUS}" -eq 0 ]; then
+              echo "ERROR: Secret/PII sanity check failed on chowkidaar-context.txt (matched values suppressed)."
+            else
+              echo "ERROR: Secret/PII sanity check errored (grep exit=${GREP_STATUS}); failing closed."
+            fi
+            exit 1
+          fi
+          echo "Context bundle secret/PII sanity check passed (0 hits)."
+
+      - name: Upload chowkidaar-context.txt artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/chowkidaar-context.txt
+          archive: false
+          retention-days: 7
+          if-no-files-found: error

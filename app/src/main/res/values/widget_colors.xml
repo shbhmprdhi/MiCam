@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_surface">#F5F7F6</color>
+    <color name="widget_surface_alt">#E4EBE7</color>
+    <color name="widget_on_surface">#141C18</color>
+    <color name="widget_on_surface_muted">#4F5E56</color>
+    <color name="widget_accent">#059669</color>
+    <color name="widget_on_accent">#FFFFFF</color>
+    <color name="widget_pill_scrim">#990A0F0D</color>
+    <color name="widget_live_dot">#22C55E</color>
+    <color name="widget_warn_dot">#F59E0B</color>
+    <color name="widget_off_dot">#94A3B8</color>
+    <dimen name="widget_outer_radius">24dp</dimen>
+    <dimen name="widget_inner_radius">14dp</dimen>
+</resources>

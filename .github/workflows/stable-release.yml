@@ -1,0 +1,165 @@
+name: Stable Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Stable version name (e.g. 1.2.0)'
+        required: true
+        type: string
+      release_notes:
+        description: 'Short changelog bullets (separated by newlines)'
+        required: false
+        default: 'Stable R8-optimised release.'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  stable:
+    name: Build & Publish Stable APK (R8 Optimised)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve version metadata
+        id: version
+        env:
+          INPUT_VER: ${{ github.event.inputs.version_name }}
+          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          if [ -n "$INPUT_VER" ]; then
+            VN="${INPUT_VER#v}"
+          else
+            VN="${GITHUB_REF_NAME#v}"
+          fi
+          VC=$(date -u +%s)
+          VC=$(( (VC - 1700000000) / 10 ))
+          echo "version_name=$VN" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VC" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VN}" >> "$GITHUB_OUTPUT"
+          if [ -n "$INPUT_NOTES" ]; then
+            NOTES="$INPUT_NOTES"
+          else
+            NOTES="$(git log -n 5 --pretty='- %s')"
+          fi
+          {
+            echo "notes<<__END_NOTES__"
+            echo "$NOTES"
+            echo "__END_NOTES__"
+          } >> "$GITHUB_OUTPUT"
+          echo "Stable target: $VN (code=$VC)"
+
+      - name: Verify signing secrets
+        id: signing
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "ERROR: Stable release requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets."
+            exit 1
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Decode release keystore to temp dir
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KS_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          chmod 600 "$RUNNER_TEMP/release.jks"
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build R8-optimised Stable APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ format('{0}/release.jks', runner.temp) }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleStable \
+            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --no-daemon --stacktrace
+
+      - name: Prepare release artifacts (APK, SHA256SUMS.txt, update-stable.json)
+        env:
+          NOTES: ${{ steps.version.outputs.notes }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="dist-stable"
+          mkdir -p "$OUT_DIR"
+          SRC_APK=$(find app/build/outputs/apk/stable -name '*.apk' | head -n 1)
+          APK_NAME="MiCam-v${{ steps.version.outputs.version_name }}.apk"
+          cp "$SRC_APK" "$OUT_DIR/$APK_NAME"
+
+          (cd "$OUT_DIR" && sha256sum "$APK_NAME" > SHA256SUMS.txt)
+          SHA256=$(awk '{print $1}' "$OUT_DIR/SHA256SUMS.txt")
+          SIZE_BYTES=$(stat -c%s "$OUT_DIR/$APK_NAME")
+          REPO="${{ github.repository }}"
+          TAG="${{ steps.version.outputs.tag }}"
+          APK_URL="https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
+
+          python3 - <<PY
+          import json, os, datetime
+          raw_notes = os.environ.get("NOTES", "")
+          bullets = [line.lstrip("-* ").strip() for line in raw_notes.splitlines() if line.strip()][:12]
+          if not bullets:
+              bullets = ["Stable R8-optimised release."]
+          data = {
+              "channel": "stable",
+              "versionName": "${{ steps.version.outputs.version_name }}",
+              "versionCode": int("${{ steps.version.outputs.version_code }}"),
+              "apkName": "$APK_NAME",
+              "apkUrl": "$APK_URL",
+              "sha256": "$SHA256",
+              "sizeBytes": int("$SIZE_BYTES"),
+              "publishedAtIso": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "changelog": bullets
+          }
+          with open("$OUT_DIR/update-stable.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          PY
+
+      - name: Publish GitHub Stable Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: MiCam ${{ steps.version.outputs.version_name }}
+          prerelease: false
+          make_latest: "true"
+          body: |
+            ${{ steps.version.outputs.notes }}
+
+            ---
+            SHA-256 checksum included in `SHA256SUMS.txt` and verified automatically by the in-app updater.
+          files: |
+            dist-stable/MiCam-v${{ steps.version.outputs.version_name }}.apk
+            dist-stable/SHA256SUMS.txt
+            dist-stable/update-stable.json
+
+      - name: Delete temporary keystore (always)
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"

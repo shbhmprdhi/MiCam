@@ -1,0 +1,34 @@
+*.iml
+.gradle
+.kotlin
+/local.properties
+/.idea/
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+.env
+.env.local
+secrets.*
+google-services.json
+debug.keystore
+*.jks
+*.keystore
+keystore.properties
+.android-preview/
+
+# Diagnostics, raw traces, media & local DBs
+MiCam_LabReport_*.txt
+MiCam_Trace_*.txt
+raw_traces/
+*.mp4
+*.part
+*.pcma
+*.db
+*.db-wal
+*.db-shm
+
+# AI Studio uploaded chat screenshots (kept locally, excluded from public git)
+public/assets/aistudio/
